@@ -1,3 +1,4 @@
+import { cents, parseAmount } from '../src/lib/money.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -30,13 +31,14 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
     await db.exec(readFileSync('supabase/migrations/'+name,'utf8')
       .replace('CREATE EXTENSION IF NOT EXISTS "pgcrypto";',''));
   }
-  await db.exec(`grant select,insert on expenses to anon; grant select on settlements to anon;
+  await db.exec(`grant select on expenses to anon; grant select on settlements to anon;
     set role anon;`);
   await assert.rejects(page(), /autorizzato/);
   await assert.rejects(query("select settle_household('Matteo',1,0,null)"),/autorizzato/);
   await db.exec(`reset role; set request.headers = '{"x-device-token":"mock"}';
     insert into devices(label,token_hash) values('test',device_token_hash()); set role anon;`);
-  await db.exec("insert into expenses(amount,created_by,created_at) values(3,'Elena',now()+interval '1 year')");
+  await assert.rejects(query("insert into expenses(amount,created_by) values(1,'Elena')"));
+  await db.exec("reset role; insert into expenses(amount,created_by,created_at) values(3,'Elena',now()+interval '1 year'); set role anon");
   const first = await page();
   const last = first.settlements[0].id;
   assert.equal(first.settlements[0].creditor,'Elena');
@@ -48,7 +50,7 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
   assert.equal(ids.size,1003);
   await assert.rejects(query("insert into settlements(amount,settled_by) values(1,'Elena')"));
   const settle = () => query("select settle_household('Elena',1001,0,'"+last+"') as id");
-  await db.exec("insert into expenses(amount,created_by,created_at) values(10,'Elena','2024-01-01')");
+  await db.exec("reset role; insert into expenses(amount,created_by,created_at) values(10,'Elena','2024-01-01'); set role anon");
   await assert.rejects(settle(), /cambiato/);
   assert.equal((await page()).diff,495.5);
   const close = () => query("select settle_household('Elena',1001,10,'"+last+"') as id");
@@ -56,9 +58,12 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
   await assert.rejects(close(),/cambiato/);
   assert.equal((await page()).diff,0);
   const exp = first.expenses[1].id;
-  await assert.rejects(query("select delete_expense('"+exp+"')"),/saldata/);
-  await assert.rejects(query("select update_expense('"+exp+"',3,'Altro',now(),null)"),/saldata/);
-  await query("select update_expense('"+exp+"',1,'Altro',now(),'nota')");
+  const rev = async id => (await query(`select revision from expenses where id='${id}'`)).revision;
+  const closed = await rev(exp);
+  assert.notEqual(closed, first.expenses[1].revision);
+  await assert.rejects(query(`select trash_expense('${exp}','${closed}')`),/saldata/);
+  await assert.rejects(query(`select update_expense('${exp}','${closed}',3,'Altro',now(),null)`),/saldata/);
+  await query(`select update_expense('${exp}','${closed}',1,'Altro',now(),'nota')`);
   assert.equal((await page()).diff,0);
   await assert.rejects(query("select delete_settlement('"+last+"')"),/ultimo/);
   await query("select delete_settlement('"+id+"')");
@@ -66,7 +71,7 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
   const uuid = '980b1224-90f4-4d4a-9b6f-6a93fa34b311';
   const save = (amount=7) => query(`select save_expense('${uuid}',${amount},'Casa','Matteo','test') id`);
   const trash = async () => (await query('select expense_trash() as list')).list;
-  const remove = async () => (await query(`select trash_expense('${uuid}') ticket`)).ticket;
+  const remove = async () => (await query(`select trash_expense('${uuid}','${original.revision}') ticket`)).ticket;
   const restore = ticket => query(`select restore_expense('${ticket}') id`);
   const count = (await page()).count;
   assert.equal((await save()).id,uuid);
@@ -83,16 +88,43 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
   for(const action of [trash,save,remove,()=>restore(ticket)]) await assert.rejects(action(),/autorizzato/);
   await db.exec(`set request.headers = '{"x-device-token":"mock"}'`);
   assert.equal((await restore(ticket)).id,uuid);
-  assert.deepEqual((await page()).expenses.find(x=>x.id===uuid),original);
+  const restored = (await page()).expenses.find(x=>x.id===uuid);
+  assert.notEqual(restored.revision,original.revision);
+  assert.deepEqual(restored,{...original,revision:restored.revision});
+  await assert.rejects(remove(),/cambiata/);
   assert.deepEqual(await trash(),[]);
   await assert.rejects(restore(ticket),/disponibile/);
-  const second = await remove();
+  // Entrambi i telefoni hanno letto restored.revision. Solo il primo può scrivere.
+  const edit = amount => query(`select update_expense('${uuid}','${restored.revision}',${amount},'Casa',now(),'nuova')`);
+  await assert.rejects(edit('1.234'),/decimali/);
+  await edit('1.01');
+  await assert.rejects(edit('2.01'),e=>e.code==='PT409');
+  await assert.rejects(query(`select trash_expense('${uuid}','${restored.revision}')`),e=>e.code==='PT409');
+  const current = (await page()).expenses.find(x=>x.id===uuid);
+  assert.equal(current.amount,1.01);
+  assert.equal((await page()).diff,496.01);
+  const second = (await query(`select trash_expense('${uuid}','${current.revision}') ticket`)).ticket;
+  await assert.rejects(edit('3.01'),e=>e.code==='PT409');
   await assert.rejects(restore(ticket),/disponibile/);
   await db.exec(`reset role; update expenses_archive set archived_at=now()-interval '31 days'
     where id='${uuid}'; set role anon;`);
   assert.deepEqual(await trash(),[]);
   await assert.rejects(restore(second),/disponibile/);
 
+  await assert.rejects(save('0.009'),/decimali/);
+  await query(`select settle_household('Matteo',1001,10,'${last}')`);
+  for (const who of ['Matteo','Elena']) {
+    for (const amount of ['0.10','0.20','0.71']) {
+      await query(`select save_expense(gen_random_uuid(),${amount},'Casa','${who}',null)`);
+    }
+    const balance = await page();
+    assert.equal(balance.diff, who==='Matteo' ? 0.51 : -0.51);
+    await query(`select settle_household('${who}',${balance.matteo},${balance.elena},'${balance.settlements[0].id}')`);
+    const paid = await page();
+    assert.equal(paid.diff,0);
+    assert.equal(paid.settlements[0].amount,0.51);
+    assert.equal(paid.settlements[0].creditor,who);
+  }
 });
 
 test('Una bozza per persona, con ID stabile anche dopo riapertura', async () => {
@@ -111,4 +143,14 @@ test('Una bozza per persona, con ID stabile anche dopo riapertura', async () => 
     clearDraft('Matteo',draft.id);
     assert.notEqual(loadDraft('Matteo').id,draft.id);
   } finally { delete globalThis.localStorage; }
+});
+
+test('Importi in centesimi, senza troncamenti o arrotondamenti impliciti', () => {
+  for (const bad of ['', '0', '-1', '1e3','1,009','12a','1.2.3','100000.01']) {
+    assert.equal(parseAmount(bad),null);
+  }
+  assert.equal(parseAmount('100000,00'),100000);
+  assert.equal(cents(parseAmount('1,15')),115);
+  assert.equal(cents(parseAmount('.01')),1);
+  assert.equal(cents(0.10)+cents(0.20),30);
 });

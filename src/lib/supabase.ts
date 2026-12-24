@@ -121,6 +121,7 @@ function createSupabaseClient() {
 export const { client: supabase, error: supabaseConfigurationError } = createSupabaseClient();
 
 export interface Expense {
+  revision: string;
   settlement_id: string | null;
   id: string;
   amount: number;

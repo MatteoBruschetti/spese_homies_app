@@ -1,3 +1,4 @@
+import { cents, parseAmount } from './lib/money';
 import { clearDraft, Draft, loadDraft, newDraft, storeDraft } from './lib/draft';
 import { italianDay, editedTimestamp, monthsCovered, rome } from './lib/dates';
 /**
@@ -107,7 +108,7 @@ interface Household {
   diff: number;
 }
 
-function useExpenseData() {
+function useExpenseData(tab: Tab) {
   const [snapshot, setSnapshot] = useState<Household | null>(null);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -115,12 +116,16 @@ function useExpenseData() {
   const request = useRef(0);
   const currentPage = useRef(0);
 
-  const refresh = useCallback(async (target = currentPage.current) => {
-    if (!deviceToken) return;
+  const fetching = useRef(false);
+  const refresh = useCallback(async (target = currentPage.current, background = false) => {
+    if (!deviceToken || (background && fetching.current)) return;
+    fetching.current = true;
     const id = ++request.current;
-    setLoading(true);
+    if (!background) setLoading(true);
+    const abort = new AbortController();
+    const timeout = window.setTimeout(() => abort.abort(), 15000);
     try {
-      const { data, error } = await supabase.rpc('household_page', { p_page: target });
+      const { data, error } = await supabase.rpc('household_page', { p_page: target }).abortSignal(abort.signal);
       if (id !== request.current) return;
       if (error || !data) throw error;
       const result = data as Household;
@@ -138,22 +143,31 @@ function useExpenseData() {
     } catch {
       if (id === request.current) setFailed(true);
     } finally {
-      if (id === request.current) setLoading(false);
+      clearTimeout(timeout);
+      if (id === request.current) {
+        fetching.current = false;
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    if (tab === 'ADD') return;
     void refresh();
     const onWake = () => {
-      if (document.visibilityState === 'visible') void refresh();
+      if (document.visibilityState === 'visible') void refresh(undefined, true);
     };
+    const timer = window.setInterval(onWake, 45000);
+    window.addEventListener('online', onWake);
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
     return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onWake);
       document.removeEventListener('visibilitychange', onWake);
       window.removeEventListener('focus', onWake);
     };
-  }, [refresh]);
+  }, [refresh, tab]);
 
   return { snapshot, page, loading, failed, refresh };
 }
@@ -166,7 +180,7 @@ export default function App() {
     isClosable: true,
     duration: 3000,
   });
-  const data = useExpenseData();
+  const data = useExpenseData(activeTab);
 
   // Senza token il database non risponderebbe comunque nulla: meglio dirlo
   // esplicitamente che mostrare un'app vuota e muta.
@@ -378,9 +392,8 @@ function TabAdd({ userName, toast, onAdded }: {
 
   const handleAdd = async () => {
     if (sending.current) return;
-    const clean = amount.trim().replace(',', '.');
-    const numAmount = Number(clean);
-    if (!/^\d*\.?\d{1,2}$/.test(clean) || !(numAmount > 0 && numAmount <= 100000)) {
+    const numAmount = parseAmount(amount);
+    if (numAmount === null) {
       toast({ title: 'Inserisci un importo valido con al massimo due decimali', status: 'error' });
       return;
     }
@@ -550,11 +563,13 @@ function TabHistory({ snapshot, loading, page, refresh }: {
 }) {
   const { expenses } = snapshot;
   const { isOpen, onOpen, onClose } = useDisclosure();
+  const [conflict, setConflict] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const toast = useToast();
 
   const handleClose = () => {
     onClose();
+    setConflict(false);
     setEditingExpense(null);
   };
 
@@ -571,7 +586,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
     } catch (error: any) {
       refresh();
       toast({ title: 'Operazione non confermata', status: 'error',
-        description: error?.code === 'P0001' ? error.message : 'Controlla la connessione e riapri il cestino.' });
+        description: ['PT409', 'P0001'].includes(error?.code) ? error.message : 'Controlla la connessione e riapri il cestino.' });
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -595,7 +610,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
   const deleteExpense = (exp: Expense) => {
     if (!window.confirm(`Spostare nel cestino "${exp.notes || exp.category}" di €${exp.amount.toFixed(2)}? Potrai recuperarla per 30 giorni.`)) return;
     void run(async () => {
-      const { data: ticket, error } = await supabase.rpc('trash_expense', { p_id: exp.id });
+      const { data: ticket, error } = await supabase.rpc('trash_expense', { p_id: exp.id, p_revision: exp.revision });
       if (error || !ticket) throw error;
       refresh();
       toast({ duration: 7000, position: 'top', render: ({ onClose }) => (
@@ -617,6 +632,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
     try {
       const { error } = await supabase.rpc('update_expense', {
         p_id: id,
+        p_revision: editingExpense.revision,
         p_amount: updatedExpense.amount,
         p_category: updatedExpense.category,
         p_created_at: updatedExpense.created_at,
@@ -629,20 +645,25 @@ function TabHistory({ snapshot, loading, page, refresh }: {
       handleClose();
       refresh();
     } catch (error: any) {
-      console.error('Error updating expense:', error);
+      refresh();
+      if (error.code === 'PT409') {
+        setConflict(true);
+        return;
+      }
       toast({ title: 'Errore durante l\'aggiornamento', description: error.message, status: 'error' });
     }
   };
 
   const coveredMonths = monthsCovered(snapshot.firstMonth);
-  const monthlyAvg = snapshot.total / coveredMonths;
-  const yearlyAvg = monthlyAvg * 12;
+  // Le medie sono visualizzate in euro interi come prima.
+  const monthlyAvg = cents(snapshot.total) / (100 * coveredMonths);
+  const yearlyAvg = cents(snapshot.total) * 12 / (100 * coveredMonths);
 
   // Stats by category (including "Altro")
   const allPossibleCategories = [...CATEGORIES, HIDDEN_DEFAULT_CATEGORY];
   const catStats = allPossibleCategories.map(cat => {
     const total = snapshot.categories?.[cat.name] ?? 0;
-    const monthlyAvg = total / coveredMonths;
+    const monthlyAvg = cents(total) / (100 * coveredMonths);
     return { ...cat, total, monthlyAvg };
   })
   .filter(c => c.total > 0)
@@ -802,6 +823,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
         <EditExpenseModal 
           isOpen={isOpen} 
           onClose={handleClose} 
+          conflict={conflict}
           expense={editingExpense} 
           onSave={handleUpdateExpense} 
         />
@@ -813,22 +835,24 @@ function TabHistory({ snapshot, loading, page, refresh }: {
 interface EditExpenseModalProps {
   isOpen: boolean;
   onClose: () => void;
+  conflict: boolean;
   expense: Expense;
   onSave: (updated: ExpenseEdit) => Promise<void>;
 }
 
-function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModalProps) {
+function EditExpenseModal({ conflict, isOpen, onClose, expense, onSave }: EditExpenseModalProps) {
   const [amount, setAmount] = useState(expense.amount.toString());
   const [category, setCategory] = useState(expense.category);
   const [createdAt, setCreatedAt] = useState(italianDay(expense.created_at));
   const [notes, setNotes] = useState(expense.notes || '');
   const [loading, setLoading] = useState(false);
 
+  const parsed = parseAmount(amount);
   const handleSave = async () => {
+    if (conflict || parsed === null || loading) return;
     setLoading(true);
-    const cleanAmount = amount.replace(',', '.');
     await onSave({
-      amount: parseFloat(cleanAmount),
+      amount: parsed,
       category,
       created_at: editedTimestamp(expense.created_at, createdAt),
       notes
@@ -841,6 +865,12 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
       <ModalOverlay backdropFilter="blur(4px)" />
       <ModalContent borderRadius="3xl" mx={4} p={2}>
         <ModalHeader fontWeight="bold">Modifica Spesa</ModalHeader>
+        {conflict && (
+          <Box role="alert" mx={6} p={3} bg="orange.50" borderRadius="lg" fontSize="sm">
+            La spesa è cambiata o è stata eliminata. Le tue modifiche non sono state salvate.
+            Puoi copiarle qui prima di chiudere e riaprire la spesa dallo storico.
+          </Box>
+        )}
         {expense.settlement_id && <Text px={6} fontSize="sm">Spesa già saldata. Per cambiare l’importo annulla il conguaglio o registra la differenza.</Text>}
         <ModalCloseButton />
         <ModalBody>
@@ -857,13 +887,16 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
             <Box>
               <Text fontSize="xs" fontWeight="bold" color="gray.400" mb={1} textTransform="uppercase">Importo</Text>
               <Input 
-                type="number"
+                type="text"
+                inputMode="decimal"
+                isInvalid={parsed === null}
                 title={expense.settlement_id ? "Importo già saldato" : undefined}
                 isReadOnly={!!expense.settlement_id}
                 value={amount} 
                 onChange={(e) => setAmount(e.target.value)}
                 borderRadius="xl"
               />
+              {parsed === null && <Text fontSize="sm" color="red.600">Inserisci da 0,01 a 100.000 € con al massimo due decimali.</Text>}
             </Box>
             <Box>
               <Text fontSize="xs" fontWeight="bold" color="gray.400" mb={1} textTransform="uppercase">Categoria</Text>
@@ -894,7 +927,7 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
           </Button>
           <Button 
             colorScheme="blue" 
-            isDisabled={!createdAt || !Number.isFinite(Date.parse(createdAt))}
+            isDisabled={conflict || parsed === null || !createdAt || !Number.isFinite(Date.parse(createdAt))}
             onClick={handleSave} 
             isLoading={loading}
             borderRadius="xl"
@@ -1038,7 +1071,7 @@ function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
         <Divider />
         <Flex justify="space-between" align="center">
           <Text fontSize="xs" fontWeight="black" color="gray.400" textTransform="uppercase">Differenza Totale</Text>
-          <Text fontSize="lg" fontWeight="bold">€{Math.abs(balance.matteo - balance.elena).toFixed(2)}</Text>
+          <Text fontSize="lg" fontWeight="bold">€{(Math.abs(cents(balance.matteo) - cents(balance.elena)) / 100).toFixed(2)}</Text>
         </Flex>
       </VStack>
 
