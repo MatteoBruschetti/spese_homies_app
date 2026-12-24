@@ -20,7 +20,9 @@ Spese Homies usa un unico database Supabase, quello di produzione. Per accedere 
 | `VITE_SUPABASE_URL` | URL del progetto Supabase di produzione. |
 | `VITE_SUPABASE_ANON_KEY` | Chiave pubblicabile del progetto di produzione o chiave legacy `anon`. |
 
-I valori in `.env.example` sono segnaposto. Il client usa il valore di produzione per ciascuna variabile mancante. Vite include le variabili `VITE_` nel bundle del browser, quindi usa solo valori pubblicabili e tieni chiavi private e token di attivazione fuori dal repository. Git ignora `.env.local`.
+I valori in `.env.example` sono segnaposto. Se una variabile manca, è vuota o l’URL è invalido, l’app mostra un errore di configurazione prima di avviare il client Supabase, senza inviare richieste al database.
+
+Imposta entrambe le variabili anche nell’ambiente **Production** di Vercel prima della build. Vite include le variabili `VITE_` nel bundle del browser, quindi usa solo valori pubblicabili e tieni chiavi private e token di attivazione fuori dal repository. Git ignora `.env.local`.
 
 ```sh
 npm run dev

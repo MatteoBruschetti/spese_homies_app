@@ -1,9 +1,6 @@
 /// <reference types="vite/client" />
 import { PostgrestClient } from '@supabase/postgrest-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://tjssmfntbuxubytujcdj.supabase.co';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_9tyzODAB4aq65qOdH3t2Sw_B1QmlSE6';
-
 const DEVICE_TOKEN_KEY = 'device_token';
 
 /**
@@ -59,6 +56,15 @@ export function saveDeviceToken(input: string): boolean {
   return true;
 }
 
+function getRestUrl(url: string): string | null {
+  try {
+    const restUrl = new URL('rest/v1', url.endsWith('/') ? url : `${url}/`);
+    return restUrl.protocol === 'https:' || restUrl.protocol === 'http:' ? restUrl.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Solo PostgREST, non il client Supabase completo.
  *
@@ -79,22 +85,40 @@ export function saveDeviceToken(input: string): boolean {
  * Se un giorno si adotta Supabase Auth servira' `@supabase/auth-js` e un
  * `fetch` personalizzato che rilegge il token di sessione a ogni richiesta.
  */
-const restUrl = new URL('rest/v1', supabaseUrl.endsWith('/') ? supabaseUrl : supabaseUrl + '/').href;
+function createSupabaseClient() {
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
+  const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
 
-// Use defaults to avoid load errors, but prefer env variables
-export const supabase = new PostgrestClient(restUrl, {
-  schema: 'public',
-  headers: {
-    apikey: supabaseAnonKey,
-    Authorization: `Bearer ${supabaseAnonKey}`,
-    'X-Client-Info': 'postgrest-js/2.105.4',
-    ...(deviceToken ? { 'x-device-token': deviceToken } : {}),
-  },
-});
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return {
+      client: null,
+      error: 'Imposta VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.',
+    };
+  }
 
-if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_ANON_KEY) {
-  console.info('Using default Supabase keys. Set VITE_SUPABASE_URL/KEY in Secrets for custom projects.');
+  const restUrl = getRestUrl(supabaseUrl);
+  if (!restUrl) {
+    return {
+      client: null,
+      error: 'VITE_SUPABASE_URL deve essere un URL HTTP o HTTPS valido.',
+    };
+  }
+
+  return {
+    client: new PostgrestClient(restUrl, {
+      schema: 'public',
+      headers: {
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${supabaseAnonKey}`,
+        'X-Client-Info': 'postgrest-js/2.105.4',
+        ...(deviceToken ? { 'x-device-token': deviceToken } : {}),
+      },
+    }),
+    error: null,
+  };
 }
+
+export const { client: supabase, error: supabaseConfigurationError } = createSupabaseClient();
 
 export interface Expense {
   id: string;
