@@ -120,6 +120,9 @@ function useExpenseData() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isSettling, setIsSettling] = useState(false);
+  const settlementInFlight = useRef(false);
+  const settlementRevision = useRef(0);
   // Al risveglio `visibilitychange` e `focus` scattano quasi sempre insieme:
   // senza questo guard partirebbero due ricariche identiche.
   const inFlight = useRef(false);
@@ -127,6 +130,7 @@ function useExpenseData() {
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
     inFlight.current = true;
+    const revision = settlementRevision.current;
     try {
       const [ex, st] = await Promise.all([
         supabase.from('expenses').select('*').order('created_at', { ascending: false }),
@@ -135,7 +139,8 @@ function useExpenseData() {
       if (ex.error) throw ex.error;
       if (st.error) throw st.error;
       setExpenses(ex.data ?? []);
-      setSettlements(st.data ?? []);
+      // Una risposta partita prima di un salvataggio o annullamento può essere obsoleta.
+      if (revision === settlementRevision.current) setSettlements(st.data ?? []);
     } catch (error: any) {
       // Una ricarica fallita lascia a schermo i dati che c'erano gia', invece di
       // svuotare la lista. Al primo caricamento non c'e' nulla da tenere, quindi
@@ -174,19 +179,48 @@ function useExpenseData() {
     };
   }, [refresh]);
 
+  const createSettlement = async (amount: number, settledBy: string) => {
+    if (settlementInFlight.current || amount <= 0) return null;
+    settlementInFlight.current = true;
+    setIsSettling(true);
+    try {
+      const { data, error } = await supabase
+        .from('settlements')
+        .insert({ amount, settled_by: settledBy })
+        .select()
+        .single();
+
+      if (error) {
+        if (error.code === 'PT409') void refresh();
+        throw error;
+      }
+
+      const created: Settlement = data;
+      settlementRevision.current += 1;
+      setSettlements(prev => [created, ...prev.filter(s => s.id !== created.id)].sort(
+        (a, b) => new Date(b.settled_at).getTime() - new Date(a.settled_at).getTime(),
+      ));
+      return created;
+    } finally {
+      settlementInFlight.current = false;
+      setIsSettling(false);
+    }
+  };
+
   return {
     expenses,
     settlements,
     loading,
-    // Le spese vanno riordinate perche' la modifica puo' cambiarne la data; i
-    // conguagli no, perche' `settled_at` lo scrive il database con now(), quindi
-    // il nuovo e' sempre il piu' recente.
+    isSettling,
+    createSettlement,
     addExpense: (created: Expense) => setExpenses(prev => sortByNewest([created, ...prev])),
     removeExpense: (id: string) => setExpenses(prev => prev.filter(e => e.id !== id)),
     updateExpense: (id: string, fields: ExpenseEdit) =>
       setExpenses(prev => sortByNewest(prev.map(e => (e.id === id ? { ...e, ...fields } : e)))),
-    addSettlement: (created: Settlement) => setSettlements(prev => [created, ...prev]),
-    removeSettlement: (id: string) => setSettlements(prev => prev.filter(s => s.id !== id)),
+    removeSettlement: (id: string) => {
+      settlementRevision.current += 1;
+      setSettlements(prev => prev.filter(s => s.id !== id));
+    },
   };
 }
 
@@ -254,7 +288,8 @@ export default function App() {
                 toast={toast}
                 expenses={data.expenses}
                 settlements={data.settlements}
-                onSettled={data.addSettlement}
+                isSettling={data.isSettling}
+                onSettle={data.createSettlement}
                 onSettlementDeleted={data.removeSettlement}
               />
             )}
@@ -854,12 +889,13 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
   );
 }
 
-function TabBalance({ userName, toast, expenses, settlements, onSettled, onSettlementDeleted }: {
+function TabBalance({ userName, toast, expenses, settlements, isSettling, onSettle, onSettlementDeleted }: {
   userName: string,
   toast: ReturnType<typeof useToast>,
   expenses: Expense[],
   settlements: Settlement[],
-  onSettled: (created: Settlement) => void,
+  isSettling: boolean,
+  onSettle: (amount: number, settledBy: string) => Promise<Settlement | null>,
   onSettlementDeleted: (id: string) => void,
 }) {
   const { isOpen: isSettleOpen, onOpen: onSettleOpen, onClose: onSettleClose } = useDisclosure();
@@ -882,8 +918,10 @@ function TabBalance({ userName, toast, expenses, settlements, onSettled, onSettl
   // in memoria. La data di ripiego resta identica a prima, cosi' il risultato
   // non cambia quando non c'e' ancora nessun conguaglio.
   const since = new Date(settlements[0]?.settled_at ?? FIRST_EXPENSE_EVER).getTime();
-  const balance = { matteo: paidBetween('Matteo', since, Infinity), elena: paidBetween('Elena', since, Infinity) };
+  const asOf = Date.now();
+  const balance = { matteo: paidBetween('Matteo', since, asOf), elena: paidBetween('Elena', since, asOf) };
   const diff = (balance.matteo - balance.elena) / 2;
+  const amountToSettle = Number(Math.abs(diff).toFixed(2));
   // Prima arrivava da una `limit(5)` sul server.
   const recentSettlements = settlements.slice(0, 5);
 
@@ -904,19 +942,8 @@ function TabBalance({ userName, toast, expenses, settlements, onSettled, onSettl
 
   const handleSettle = async () => {
     try {
-      // L'arrotondamento c'era gia' prima, dentro fetchData: senza, una
-      // differenza come 12.345 finirebbe nel database non arrotondata.
-      const amountToSettle = parseFloat(Math.abs(diff).toFixed(2));
-      const { data, error } = await supabase
-        .from('settlements')
-        .insert({ amount: amountToSettle, settled_by: userName })
-        .select();
-
-      if (error) throw error;
-
-      const created = data?.[0];
-      const newSettlementId = created?.id;
-      if (created) onSettled(created);
+      const created = await onSettle(amountToSettle, userName);
+      if (!created) return;
 
       // Trigger confetti celebration
       try {
@@ -944,9 +971,7 @@ function TabBalance({ userName, toast, expenses, settlements, onSettled, onSettl
                   variant="solid" 
                   colorScheme="whiteAlpha" 
                   onClick={async () => {
-                    if (newSettlementId) {
-                      await deleteSettlement(newSettlementId, true);
-                    }
+                    await deleteSettlement(created.id, true);
                     onClose();
                   }}
                 >
@@ -989,7 +1014,7 @@ function TabBalance({ userName, toast, expenses, settlements, onSettled, onSettl
 
       <VStack py={8} bg="gray.50" borderRadius="3xl" spacing={1}>
         <Text fontSize="sm" color="gray.500" fontWeight="medium">
-          {diff > 0 ? 'Elena deve dare a Matteo' : diff < 0 ? 'Matteo deve dare a Elena' : 'Siete pari!'}
+          {amountToSettle === 0 ? 'Siete pari!' : diff > 0 ? 'Elena deve dare a Matteo' : 'Matteo deve dare a Elena'}
         </Text>
         <Text fontSize="5xl" fontFamily="mono" fontWeight="black" color="gray.900">
           €{Math.abs(diff).toFixed(2)}
@@ -1020,7 +1045,7 @@ function TabBalance({ userName, toast, expenses, settlements, onSettled, onSettl
         height="60px"
         borderRadius="2xl"
         onClick={onSettleOpen}
-        isDisabled={diff === 0}
+        isDisabled={amountToSettle === 0 || isSettling}
         _hover={{ bg: 'gray.800' }}
       >
         Salda Debito 🤝
@@ -1048,7 +1073,7 @@ function TabBalance({ userName, toast, expenses, settlements, onSettled, onSettl
               <Button ref={cancelRef} onClick={onSettleClose} variant="ghost" borderRadius="xl">
                 Annulla
               </Button>
-              <Button colorScheme="green" onClick={() => { handleSettle(); onSettleClose(); }} ml={3} borderRadius="xl">
+              <Button colorScheme="green" isDisabled={amountToSettle === 0 || isSettling} onClick={() => { handleSettle(); onSettleClose(); }} ml={3} borderRadius="xl">
                 Sì, Salda
               </Button>
             </AlertDialogFooter>
