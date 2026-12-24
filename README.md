@@ -87,3 +87,19 @@ Se manca il suffisso, l’app chiede di scegliere una persona all’apertura.
 Toccando il nome si cambia persona fino al prossimo caricamento della pagina.
 Il nome identifica chi ha pagato. L’accesso al bilancio condiviso dipende
 sempre dalla chiave del dispositivo.
+
+## Storico, esportazione e spazio
+
+In **Storico** il pulsante **Esporta tutto in CSV** scarica in una sola
+lettura le spese e i conguagli di tutte le pagine. Il file usa UTF-8, separatore
+punto e virgola, decimali con virgola e data italiana. Contiene anche la data
+ISO e gli identificativi per collegare le spese ai conguagli. Le note che
+potrebbero essere interpretate come formule ricevono un apostrofo iniziale.
+Il CSV è in chiaro e va custodito privatamente. Non include il cestino,
+le versioni precedenti, le bozze locali o le chiavi dei dispositivi.
+
+Lo spazio indicato in **Storico** somma le dimensioni dei database PostgreSQL
+del progetto. L’app controlla il valore all’apertura e ogni sei ore durante
+l’uso, con avvisi in tutte le schede all’80% e al 95% di 500 MB. È una stima
+della quota database del piano Free. Il disco, il traffico e le altre quote
+si consultano nella dashboard Supabase.

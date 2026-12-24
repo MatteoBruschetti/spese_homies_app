@@ -1,3 +1,4 @@
+import { historyCsv, spaceWarning } from '../src/lib/history.ts';
 import { cents, parseAmount } from '../src/lib/money.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,6 +34,10 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
   }
   await db.exec(`grant select on expenses to anon; grant select on settlements to anon;
     set role anon;`);
+  const balanceOnly = async () => (await query('select household_balance() as b')).b;
+  const exportHistory = async () => (await query('select export_history() as h')).h;
+  const usage = async () => (await query('select database_usage_bytes() as bytes')).bytes;
+  for (const action of [balanceOnly,exportHistory,usage]) await assert.rejects(action(),/autorizzato/);
   await assert.rejects(page(), /autorizzato/);
   await assert.rejects(query("select settle_household('Matteo',1,0,null)"),/autorizzato/);
   await db.exec(`reset role; set request.headers = '{"x-device-token":"mock"}';
@@ -57,6 +62,17 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
   await db.exec(`reset role; set request.headers = '{"x-device-token":"mock"}';
     update devices set revoked_at=null where token_hash=device_token_hash(); set role anon;`);
   const first = await page();
+  const exported = await exportHistory();
+  assert.equal(exported.count,1004);
+  assert.equal(new Set(exported.rows.map(row => row.id)).size,1004);
+  assert.equal(historyCsv(exported).split('\r\n').length,1006);
+  assert.ok(Number(await usage()) > 0);
+  assert.equal(first.categories.Altro,1016);
+  assert.equal(first.expenses.length,50);
+  assert.equal((await page(20)).expenses.length,3);
+  assert.deepEqual(await balanceOnly(),{
+    matteo:first.matteo,elena:first.elena,diff:first.diff,settlements:first.settlements
+  });
   const last = first.settlements[0].id;
   assert.equal(first.settlements[0].creditor,'Elena');
   assert.equal(first.total,1016);
@@ -139,6 +155,7 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
     await query(`select settle_household('${who}',${balance.matteo},${balance.elena},'${balance.settlements[0].id}')`);
     const paid = await page();
     assert.equal(paid.diff,0);
+    assert.equal((await balanceOnly()).diff,0);
     assert.equal(paid.settlements[0].amount,0.51);
     assert.equal(paid.settlements[0].creditor,who);
   }
@@ -183,4 +200,17 @@ test('Attivazione da link o chiave e profili validi', async () => {
   assert.deepEqual(parseProfile({status:'revoked',person:'Matteo'}),{status:'revoked'});
   assert.throws(()=>parseProfile({status:'active',person:'Altro'}));
   assert.throws(()=>parseProfile(null));
+});
+
+test('CSV italiano completo, note multilinea e formule neutralizzate', () => {
+  const row = {kind:'Spesa',id:'a',amount:3.1,event_at:'2026-06-30T23:00:00Z',
+    person:'Matteo',category:'Caffè',notes:' =1+1;"ciao"\nseconda riga',settlement_id:'b'};
+  const csv = historyCsv({count:1,rows:[row]});
+  assert.ok(csv.startsWith('\uFEFFTipo;'));
+  assert.ok(csv.includes('"2026-07-01";"3,10";"Matteo";"Caffè"'));
+  assert.ok(csv.includes(`"' =1+1;""ciao""\nseconda riga"`));
+  assert.throws(()=>historyCsv({count:2,rows:[row]}),/incompleto/);
+  assert.equal(spaceWarning(399999999),null);
+  assert.equal(spaceWarning(400000000),'orange');
+  assert.equal(spaceWarning(475000000),'red');
 });

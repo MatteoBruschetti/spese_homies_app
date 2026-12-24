@@ -1,3 +1,4 @@
+import { freeBytes, historyCsv, spaceWarning } from './lib/history';
 import { parseToken, Person, Profile } from './lib/device';
 import { cents, parseAmount } from './lib/money';
 import { clearDraft, Draft, loadDraft, newDraft, storeDraft } from './lib/draft';
@@ -71,41 +72,64 @@ type Tab = 'ADD' | 'HISTORY' | 'BALANCE';
 // verrebbe azzerato in silenzio.
 type ExpenseEdit = Pick<Expense, 'amount' | 'category' | 'created_at' | 'notes'>;
 
-interface Household {
+const historyMonth = new Intl.DateTimeFormat('it-IT', { ...rome, month: 'long', year: 'numeric' });
+const historyDate = new Intl.DateTimeFormat('it-IT', rome);
+const allPossibleCategories = [...CATEGORIES, HIDDEN_DEFAULT_CATEGORY];
+const categoryEmoji = new Map(allPossibleCategories.map(c => [c.name, c.emoji]));
+
+interface HistoryPage {
   expenses: Expense[];
-  settlements: Settlement[];
   count: number;
   firstMonth: string | null;
   monthly: Record<string, number>;
   categories: Record<string, number>;
   total: number;
+}
+
+interface Balance {
+  settlements: Settlement[];
   matteo: number;
   elena: number;
   diff: number;
 }
 
 function useExpenseData(tab: Tab) {
-  const [snapshot, setSnapshot] = useState<Household | null>(null);
+  const [balance, setBalance] = useState<Balance | null>(null);
+  const visibleTab = useRef(tab);
+  const running = useRef<AbortController | null>(null);
+  const [snapshot, setSnapshot] = useState<HistoryPage | null>(null);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const request = useRef(0);
   const currentPage = useRef(0);
 
-  const fetching = useRef(false);
   const refresh = useCallback(async (target = currentPage.current, background = false) => {
-    if (!deviceToken || (background && fetching.current)) return;
-    fetching.current = true;
+    const view = visibleTab.current;
+    if (!deviceToken || (background && running.current)) return;
+    if (view === 'ADD') {
+      currentPage.current = target;
+      return;
+    }
+    running.current?.abort();
     const id = ++request.current;
     if (!background) setLoading(true);
     const abort = new AbortController();
+    running.current = abort;
     const timeout = window.setTimeout(() => abort.abort(), 15000);
     try {
-      const { data, error } = await supabase.rpc('household_page', { p_page: target }).abortSignal(abort.signal);
+      const query = view === 'BALANCE' ? supabase.rpc('household_balance') :
+        supabase.rpc('household_page', { p_page: target });
+      const { data, error } = await query.abortSignal(abort.signal);
       if (id !== request.current) return;
       checkAccessError(error);
       if (error || !data) throw error;
-      const result = data as Household;
+      if (view === 'BALANCE') {
+        setBalance(data as Balance);
+        setFailed(false);
+        return;
+      }
+      const result = data as HistoryPage;
       if (target && target * 50 >= result.count) {
         void refresh(Math.max(0, Math.ceil(result.count / 50) - 1));
         return;
@@ -115,20 +139,30 @@ function useExpenseData(tab: Tab) {
       }
       currentPage.current = target;
       setPage(target);
-      setSnapshot(result);
+      // Evita di ricreare le 50 righe su ogni aggiornamento senza modifiche.
+      setSnapshot(previous => {
+        if (previous && previous.count === result.count && previous.total === result.total &&
+            previous.firstMonth === result.firstMonth && previous.expenses.length === result.expenses.length &&
+            previous.expenses.every((row, i) => row.revision === result.expenses[i].revision) &&
+            JSON.stringify(previous.monthly) === JSON.stringify(result.monthly) &&
+            JSON.stringify(previous.categories) === JSON.stringify(result.categories)) return previous;
+        return result;
+      });
       setFailed(false);
     } catch {
       if (id === request.current) setFailed(true);
     } finally {
       clearTimeout(timeout);
       if (id === request.current) {
-        fetching.current = false;
+        running.current = null;
         setLoading(false);
       }
     }
   }, []);
 
   useEffect(() => {
+    visibleTab.current = tab;
+    setFailed(false);
     if (tab === 'ADD') return;
     void refresh();
     const onWake = () => {
@@ -139,6 +173,9 @@ function useExpenseData(tab: Tab) {
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
     return () => {
+      request.current++;
+      running.current?.abort();
+      running.current = null;
       window.clearInterval(timer);
       window.removeEventListener('online', onWake);
       document.removeEventListener('visibilitychange', onWake);
@@ -146,7 +183,7 @@ function useExpenseData(tab: Tab) {
     };
   }, [refresh, tab]);
 
-  return { snapshot, page, loading, failed, refresh };
+  return { snapshot, balance, page, loading, failed, refresh };
 }
 
 type Access = Profile | { status: 'checking' | 'offline' | 'missing' | 'storage' };
@@ -269,6 +306,94 @@ export default function App() {
   );
 }
 
+function DatabaseStatus({ showDetails }: { showDetails: boolean }) {
+  const [size, setSize] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let last = 0;
+    let active = true;
+    let pending = false;
+    const check = async () => {
+      if (pending || document.hidden || Date.now() - last < 6 * 3600000) return;
+      pending = true;
+      const abort = new AbortController();
+      const timer = window.setTimeout(() => abort.abort(), 12000);
+      try {
+        const { data, error } = await supabase.rpc('database_usage_bytes').abortSignal(abort.signal);
+        if (!active) return;
+        checkAccessError(error);
+        if (error || !Number.isSafeInteger(data) || data <= 0) throw error;
+        last = Date.now();
+        setSize(data as number);
+        setFailed(false);
+      } catch {
+        if (active) setFailed(true);
+      } finally {
+        clearTimeout(timer);
+        pending = false;
+      }
+    };
+    void check();
+    const timer = window.setInterval(check, 6 * 3600000);
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('online', check);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('online', check);
+    };
+  }, []);
+  const warning = spaceWarning(size ?? 0);
+  if (!showDetails && !warning) return null;
+  if (size === null) return failed ? <Text fontSize="sm" mb={3}>Spazio database non disponibile</Text> : null;
+  return (
+    <Box mb={3} fontSize="sm" color={warning ? warning + '.800' : 'gray.600'}
+      bg={warning ? warning + '.50' : undefined} p={warning ? 3 : 0} borderRadius="xl">
+      Database · {(size / 1e6).toLocaleString('it-IT', {maximumFractionDigits: 1})} MB su {freeBytes / 1e6} MB
+      {warning && <Text role="alert">Spazio quasi esaurito. Esporta lo storico e controlla i consumi su Supabase.</Text>}
+      {failed && <Text>Ultima misurazione non aggiornata.</Text>}
+    </Box>
+  );
+}
+
+function ExportHistory() {
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+
+  const download = async () => {
+    if (controller.current) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    const timer = window.setTimeout(() => abort.abort(), 30000);
+    setSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('export_history').abortSignal(abort.signal);
+      checkAccessError(error);
+      if (error || abort.signal.aborted) throw error;
+      const csv = historyCsv(data);
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'spese-homies-' + italianDay(new Date().toISOString()) + '.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch {
+      toast({ title: 'Esportazione non riuscita', description: 'Controlla la connessione e riprova.', status: 'error' });
+    } finally {
+      clearTimeout(timer);
+      controller.current = null;
+      setSaving(false);
+    }
+  };
+  return <Button w="full" mt={4} size="sm" variant="outline" colorScheme="blue"
+    isLoading={saving} onClick={download}>Esporta tutto in CSV</Button>;
+}
+
 function HouseholdApp({ person, temporary, offline }: {
   person: Person | null;
   temporary: boolean;
@@ -311,6 +436,7 @@ function HouseholdApp({ person, temporary, offline }: {
             </VStack>
           </Flex>
 
+          <DatabaseStatus showDetails={activeTab === 'HISTORY'} />
           {/* Main Content */}
           <Box key={userName} minH="60vh">
             {temporary && <Text mb={3}>Memoria locale non disponibile. L’attivazione vale per questa sessione.</Text>}
@@ -324,13 +450,13 @@ function HouseholdApp({ person, temporary, offline }: {
             <Box display={activeTab === 'ADD' ? 'block' : 'none'}>
               <TabAdd userName={userName} toast={toast} onAdded={() => data.refresh(0)} />
             </Box>
-            {activeTab === 'ADD' ? null : !data.snapshot ? (
+            {activeTab === 'ADD' ? null : !(activeTab === 'HISTORY' ? data.snapshot : data.balance) ? (
               data.loading && <Center py={10}>Caricamento…</Center>
             ) : activeTab === 'HISTORY' ? (
               <TabHistory snapshot={data.snapshot} loading={data.loading}
                 page={data.page} refresh={data.refresh} />
             ) : (
-              <TabBalance userName={userName} toast={toast} snapshot={data.snapshot}
+              <TabBalance userName={userName} toast={toast} snapshot={data.balance}
                 disabled={data.failed || data.loading} refresh={data.refresh} />
             )}
           </Box>
@@ -662,8 +788,8 @@ type TrashItem = Pick<Expense, 'amount' | 'category' | 'notes' | 'created_by' | 
   archived_at: string;
 };
 
-function TabHistory({ snapshot, loading, page, refresh }: {
-  snapshot: Household,
+const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, refresh }: {
+  snapshot: HistoryPage,
   loading: boolean,
   page: number,
   refresh: (page?: number) => void,
@@ -771,14 +897,13 @@ function TabHistory({ snapshot, loading, page, refresh }: {
   const yearlyAvg = cents(snapshot.total) * 12 / (100 * coveredMonths);
 
   // Stats by category (including "Altro")
-  const allPossibleCategories = [...CATEGORIES, HIDDEN_DEFAULT_CATEGORY];
-  const catStats = allPossibleCategories.map(cat => {
+  const catStats = React.useMemo(() => allPossibleCategories.map(cat => {
     const total = snapshot.categories?.[cat.name] ?? 0;
     const monthlyAvg = cents(total) / (100 * coveredMonths);
     return { ...cat, total, monthlyAvg };
   })
   .filter(c => c.total > 0)
-  .sort((a, b) => b.monthlyAvg - a.monthlyAvg);
+  .sort((a, b) => b.monthlyAvg - a.monthlyAvg), [snapshot.categories, coveredMonths]);
 
   return (
     <VStack spacing={6} align="stretch">
@@ -805,6 +930,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
             </VStack>
           )) : <Text fontSize="xs" color="gray.400">Nessuna categoria.</Text>}
         </HStack>
+        <ExportHistory />
       </Box>
 
       {/* Timeline Section */}
@@ -824,7 +950,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
               let lastMonthLabel = '';
               return expenses.map((exp, index) => {
                 const expDate = new Date(exp.created_at);
-                const currentMonthLabel = expDate.toLocaleDateString('it-IT', { ...rome, month: 'long', year: 'numeric' }).toUpperCase();
+                const currentMonthLabel = historyMonth.format(expDate).toUpperCase();
                 const showMonthLabel = currentMonthLabel !== lastMonthLabel;
                 lastMonthLabel = currentMonthLabel;
 
@@ -863,13 +989,13 @@ function TabHistory({ snapshot, loading, page, refresh }: {
                             onOpen();
                           }}
                         >
-                          {allPossibleCategories.find(c => c.name === exp.category)?.emoji || '❓'}
+                          {categoryEmoji.get(exp.category) || '❓'}
                         </Center>
                         <VStack align="start" spacing={0} flex={1} minW="0">
                           <Text fontWeight="bold" fontSize="sm" isTruncated w="full">{exp.notes || exp.category}</Text>
                           <VStack align="start" spacing={0} w="full">
                             <Text fontSize="10px" color="gray.400" fontWeight="bold" textTransform="uppercase" whiteSpace="nowrap">
-                              {expDate.toLocaleDateString('it-IT', rome)} • {exp.created_by}
+                              {historyDate.format(expDate)} • {exp.created_by}
                             </Text>
                           </VStack>
                         </VStack>
@@ -941,7 +1067,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
       )}
     </VStack>
   );
-}
+});
 
 interface EditExpenseModalProps {
   isOpen: boolean;
@@ -1055,13 +1181,13 @@ function EditExpenseModal({ conflict, isOpen, onClose, expense, onSave }: EditEx
 function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
   userName: string,
   toast: ReturnType<typeof useToast>,
-  snapshot: Household,
+  snapshot: Balance,
   disabled: boolean,
   refresh: () => void,
 }) {
   const settlementInFlight = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [confirmation, setConfirmation] = useState<Household | null>(null);
+  const [confirmation, setConfirmation] = useState<Balance | null>(null);
   const { isOpen: isSettleOpen, onOpen: onSettleOpen, onClose: onSettleClose } = useDisclosure();
   const { isOpen: isUndoOpen, onOpen: onUndoOpen, onClose: onUndoClose } = useDisclosure();
   const cancelRef = useRef<HTMLButtonElement>(null);
