@@ -28,7 +28,7 @@ Imposta entrambe le variabili anche nell’ambiente **Production** di Vercel pri
 npm run dev
 ```
 
-Apri `http://localhost:3000`. L’accesso ai dati reali richiede un token di attivazione del dispositivo.
+Il server di sviluppo ascolta solo in locale. Apri `http://localhost:3000`. L’accesso ai dati reali richiede un token di attivazione del dispositivo.
 
 ## Verifiche locali
 
