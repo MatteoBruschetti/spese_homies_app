@@ -1,3 +1,4 @@
+import { italianDay, editedTimestamp, monthsCovered, rome } from './lib/dates';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -92,84 +93,58 @@ type Tab = 'ADD' | 'HISTORY' | 'BALANCE';
 // verrebbe azzerato in silenzio.
 type ExpenseEdit = Pick<Expense, 'amount' | 'category' | 'created_at' | 'notes'>;
 
-// Estremo sinistro di ripiego quando non c'e' un conguaglio precedente: una
-// data anteriore a qualsiasi spesa, com'era gia' nel filtro lato server.
-const FIRST_EXPENSE_EVER = '2000-01-01T00:00:00Z';
+interface Household {
+  expenses: Expense[];
+  settlements: Settlement[];
+  count: number;
+  firstMonth: string | null;
+  monthly: Record<string, number>;
+  categories: Record<string, number>;
+  total: number;
+  matteo: number;
+  elena: number;
+  diff: number;
+}
 
-/** Stesso ordinamento della query: `created_at` decrescente. */
-const sortByNewest = (items: Expense[]) =>
-  [...items].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-/**
- * Fonte unica dei dati per tutte e tre le tab.
- *
- * Prima ogni tab faceva le proprie query dentro un `useEffect`, e siccome App
- * rende le tab con `&&` queste si smontano al cambio: tornare su una tab
- * rifaceva tutto da capo. In totale quattro query, di cui tre in serie nel
- * bilancio. Tenendo i dati qui il cambio tab non tocca piu' la rete.
- *
- * Due query bastano per tutto: il bilancio si ricava dalle stesse spese e dagli
- * stessi conguagli che servono allo storico, quindi le sue tre sono sparite
- * (`limit(1)` era per giunta un sottoinsieme di `limit(5)`).
- *
- * NOTA: questo presuppone di avere in memoria TUTTE le spese. Il giorno in cui
- * lo storico verra' paginato, il bilancio dovra' tornare a un'aggregazione
- * lato database.
- */
 function useExpenseData() {
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [settlements, setSettlements] = useState<Settlement[]>([]);
+  const [snapshot, setSnapshot] = useState<Household | null>(null);
+  const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [isSettling, setIsSettling] = useState(false);
-  const settlementInFlight = useRef(false);
-  const settlementRevision = useRef(0);
-  // Al risveglio `visibilitychange` e `focus` scattano quasi sempre insieme:
-  // senza questo guard partirebbero due ricariche identiche.
-  const inFlight = useRef(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef(0);
+  const currentPage = useRef(0);
 
-  const refresh = useCallback(async () => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    const revision = settlementRevision.current;
+  const refresh = useCallback(async (target = currentPage.current) => {
+    if (!deviceToken) return;
+    const id = ++request.current;
+    setLoading(true);
     try {
-      const [ex, st] = await Promise.all([
-        supabase.from('expenses').select('*').order('created_at', { ascending: false }),
-        supabase.from('settlements').select('*').order('settled_at', { ascending: false }),
-      ]);
-      if (ex.error) throw ex.error;
-      if (st.error) throw st.error;
-      setExpenses(ex.data ?? []);
-      // Una risposta partita prima di un salvataggio o annullamento può essere obsoleta.
-      if (revision === settlementRevision.current) setSettlements(st.data ?? []);
-    } catch (error: any) {
-      // Una ricarica fallita lascia a schermo i dati che c'erano gia', invece di
-      // svuotare la lista. Al primo caricamento non c'e' nulla da tenere, quindi
-      // li' il risultato e' identico a prima.
-      console.error('Error fetching data:', error);
+      const { data, error } = await supabase.rpc('household_page', { p_page: target });
+      if (id !== request.current) return;
+      if (error || !data) throw error;
+      const result = data as Household;
+      if (target && target * 50 >= result.count) {
+        void refresh(Math.max(0, Math.ceil(result.count / 50) - 1));
+        return;
+      }
+      if (result.expenses.length !== Math.min(50, result.count - target * 50)) {
+        throw new Error('Pagina incompleta');
+      }
+      currentPage.current = target;
+      setPage(target);
+      setSnapshot(result);
+      setFailed(false);
+    } catch {
+      if (id === request.current) setFailed(true);
     } finally {
-      inFlight.current = false;
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    // Senza token le policy farebbero tornare liste vuote: l'app mostra
-    // comunque la schermata di attivazione, quindi non chiediamo nulla.
-    if (!deviceToken) {
-      setLoading(false);
-      return;
-    }
-
-    refresh();
-
-    // Il refetch a ogni cambio tab era anche l'unico modo in cui l'app si
-    // accorgeva di una spesa aggiunta dall'altro dispositivo. Al suo posto
-    // ricarichiamo quando la pagina torna in primo piano, che copre il caso
-    // vero: la web app aperta dalla schermata Home e ripresa in mano piu' tardi.
-    // `loading` non viene toccato, quindi i dati restano a schermo e non
-    // ricompare "Caricamento...".
+    void refresh();
     const onWake = () => {
-      if (document.visibilityState === 'visible') refresh();
+      if (document.visibilityState === 'visible') void refresh();
     };
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
@@ -179,49 +154,7 @@ function useExpenseData() {
     };
   }, [refresh]);
 
-  const createSettlement = async (amount: number, settledBy: string) => {
-    if (settlementInFlight.current || amount <= 0) return null;
-    settlementInFlight.current = true;
-    setIsSettling(true);
-    try {
-      const { data, error } = await supabase
-        .from('settlements')
-        .insert({ amount, settled_by: settledBy })
-        .select()
-        .single();
-
-      if (error) {
-        if (error.code === 'PT409') void refresh();
-        throw error;
-      }
-
-      const created: Settlement = data;
-      settlementRevision.current += 1;
-      setSettlements(prev => [created, ...prev.filter(s => s.id !== created.id)].sort(
-        (a, b) => new Date(b.settled_at).getTime() - new Date(a.settled_at).getTime(),
-      ));
-      return created;
-    } finally {
-      settlementInFlight.current = false;
-      setIsSettling(false);
-    }
-  };
-
-  return {
-    expenses,
-    settlements,
-    loading,
-    isSettling,
-    createSettlement,
-    addExpense: (created: Expense) => setExpenses(prev => sortByNewest([created, ...prev])),
-    removeExpense: (id: string) => setExpenses(prev => prev.filter(e => e.id !== id)),
-    updateExpense: (id: string, fields: ExpenseEdit) =>
-      setExpenses(prev => sortByNewest(prev.map(e => (e.id === id ? { ...e, ...fields } : e)))),
-    removeSettlement: (id: string) => {
-      settlementRevision.current += 1;
-      setSettlements(prev => prev.filter(s => s.id !== id));
-    },
-  };
+  return { snapshot, page, loading, failed, refresh };
 }
 
 export default function App() {
@@ -271,27 +204,22 @@ export default function App() {
 
           {/* Main Content */}
           <Box minH="60vh">
-            {activeTab === 'ADD' && (
-              <TabAdd userName={userName} toast={toast} onAdded={data.addExpense} />
+            {data.failed && (
+              <Box bg="orange.50" p={3} mb={3} borderRadius="xl">
+                Dati non aggiornati. Controlla la connessione e l’attivazione.
+                <Button size="sm" onClick={() => data.refresh()} isLoading={data.loading}>Riprova</Button>
+              </Box>
             )}
-            {activeTab === 'HISTORY' && (
-              <TabHistory
-                expenses={data.expenses}
-                loading={data.loading}
-                onDeleted={data.removeExpense}
-                onUpdated={data.updateExpense}
-              />
-            )}
-            {activeTab === 'BALANCE' && (
-              <TabBalance
-                userName={userName}
-                toast={toast}
-                expenses={data.expenses}
-                settlements={data.settlements}
-                isSettling={data.isSettling}
-                onSettle={data.createSettlement}
-                onSettlementDeleted={data.removeSettlement}
-              />
+            {activeTab === 'ADD' ? (
+              <TabAdd userName={userName} toast={toast} onAdded={() => data.refresh(0)} />
+            ) : !data.snapshot ? (
+              data.loading && <Center py={10}>Caricamento…</Center>
+            ) : activeTab === 'HISTORY' ? (
+              <TabHistory snapshot={data.snapshot} loading={data.loading}
+                page={data.page} refresh={data.refresh} />
+            ) : (
+              <TabBalance userName={userName} toast={toast} snapshot={data.snapshot}
+                disabled={data.failed || data.loading} refresh={data.refresh} />
             )}
           </Box>
         </Container>
@@ -421,7 +349,7 @@ function NavButton({ isActive, label, emoji, onClick }: { isActive: boolean, lab
 function TabAdd({ userName, toast, onAdded }: {
   userName: string,
   toast: ReturnType<typeof useToast>,
-  onAdded: (created: Expense) => void,
+  onAdded: () => void,
 }) {
   const [amount, setAmount] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -444,9 +372,6 @@ function TabAdd({ userName, toast, onAdded }: {
 
     setLoading(true);
     try {
-      // `.select()` fa tornare la riga appena creata, con l'id e il created_at
-      // generati dal database: cosi' lo storico la mostra subito senza dover
-      // rileggere l'intera tabella. E' lo stesso schema che usa handleSettle.
       const { data, error } = await supabase.from('expenses').insert({
         amount: numAmount,
         category: selectedCategory || 'Altro',
@@ -455,7 +380,7 @@ function TabAdd({ userName, toast, onAdded }: {
       }).select();
 
       if (error) throw error;
-      if (data?.[0]) onAdded(data[0]);
+      onAdded();
 
       toast({ title: 'Spesa aggiunta! ⚡', status: 'success', duration: 2000 });
       setAmount('');
@@ -579,12 +504,13 @@ function TabAdd({ userName, toast, onAdded }: {
   );
 }
 
-function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
-  expenses: Expense[],
+function TabHistory({ snapshot, loading, page, refresh }: {
+  snapshot: Household,
   loading: boolean,
-  onDeleted: (id: string) => void,
-  onUpdated: (id: string, fields: ExpenseEdit) => void,
+  page: number,
+  refresh: (page?: number) => void,
 }) {
+  const { expenses } = snapshot;
   const { isOpen, onOpen, onClose } = useDisclosure();
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const toast = useToast();
@@ -598,7 +524,7 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
     try {
       const { error } = await supabase.rpc('delete_expense', { p_id: id });
       if (error) throw error;
-      onDeleted(id);
+      refresh();
     } catch (error: any) {
       console.error('Error deleting expense:', error);
       toast({ title: 'Errore durante l\'eliminazione', description: error.message, status: 'error' });
@@ -622,45 +548,21 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
 
       toast({ title: 'Spesa aggiornata! ✅', status: 'success', duration: 2000 });
       handleClose();
-      // La RPC scrive i valori cosi' come glieli passiamo e non restituisce
-      // nulla (RETURNS void), quindi lo stato locale e' gia' esatto.
-      onUpdated(id, updatedExpense);
+      refresh();
     } catch (error: any) {
       console.error('Error updating expense:', error);
       toast({ title: 'Errore durante l\'aggiornamento', description: error.message, status: 'error' });
     }
   };
 
-  // Calcolo medie reali
-  const totalsByPeriod = expenses.reduce((acc, exp) => {
-    const d = new Date(exp.created_at);
-    const monthKey = `${d.getMonth()}-${d.getFullYear()}`;
-    acc.monthly[monthKey] = (acc.monthly[monthKey] || 0) + exp.amount;
-    return acc;
-  }, { monthly: {} as Record<string, number> });
-
-  // Finestra coperta dall'app: dal mese della prima spesa al mese corrente, inclusi.
-  // I mesi interni senza spese valgono come zeri reali, mentre i mesi fuori finestra
-  // (prima della prima spesa, o non ancora arrivati) non abbassano le medie.
-  const monthIndex = (d: Date) => d.getFullYear() * 12 + d.getMonth();
-  const firstMonth = expenses.reduce(
-    (min, exp) => Math.min(min, monthIndex(new Date(exp.created_at))),
-    Infinity
-  );
-  const coveredMonths = expenses.length > 0
-    ? Math.max(1, monthIndex(new Date()) - firstMonth + 1)
-    : 1;
-
-  const totalSpend = expenses.reduce((sum: number, e: Expense) => sum + e.amount, 0);
-  const monthlyAvg = totalSpend / coveredMonths;
+  const coveredMonths = monthsCovered(snapshot.firstMonth);
+  const monthlyAvg = snapshot.total / coveredMonths;
   const yearlyAvg = monthlyAvg * 12;
 
   // Stats by category (including "Altro")
   const allPossibleCategories = [...CATEGORIES, HIDDEN_DEFAULT_CATEGORY];
   const catStats = allPossibleCategories.map(cat => {
-    const total = expenses
-      .filter(e => e.category === cat.name)
-      .reduce((sum: number, e: Expense) => sum + e.amount, 0);
+    const total = snapshot.categories?.[cat.name] ?? 0;
     const monthlyAvg = total / coveredMonths;
     return { ...cat, total, monthlyAvg };
   })
@@ -710,7 +612,7 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
               let lastMonthLabel = '';
               return expenses.map((exp, index) => {
                 const expDate = new Date(exp.created_at);
-                const currentMonthLabel = expDate.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' }).toUpperCase();
+                const currentMonthLabel = expDate.toLocaleDateString('it-IT', { ...rome, month: 'long', year: 'numeric' }).toUpperCase();
                 const showMonthLabel = currentMonthLabel !== lastMonthLabel;
                 lastMonthLabel = currentMonthLabel;
 
@@ -722,7 +624,7 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
                           {currentMonthLabel}
                         </Badge>
                         <Text fontSize="10px" fontWeight="black" color="gray.400" textTransform="uppercase">
-                          Totale: €{totalsByPeriod.monthly[`${expDate.getMonth()}-${expDate.getFullYear()}`]?.toFixed(2)}
+                          Totale: €{snapshot.monthly[italianDay(exp.created_at).slice(0,7)]?.toFixed(2)}
                         </Text>
                       </Flex>
                     )}
@@ -755,7 +657,7 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
                           <Text fontWeight="bold" fontSize="sm" isTruncated w="full">{exp.notes || exp.category}</Text>
                           <VStack align="start" spacing={0} w="full">
                             <Text fontSize="10px" color="gray.400" fontWeight="bold" textTransform="uppercase" whiteSpace="nowrap">
-                              {expDate.toLocaleDateString()} • {exp.created_by}
+                              {expDate.toLocaleDateString('it-IT', rome)} • {exp.created_by}
                             </Text>
                           </VStack>
                         </VStack>
@@ -770,6 +672,7 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
                           size="xs"
                           variant="ghost"
                           colorScheme="red"
+                          isDisabled={!!exp.settlement_id}
                           onClick={() => deleteExpense(exp.id)}
                         />
                       </HStack>
@@ -781,6 +684,14 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
           </VStack>
         )}
       </Box>
+
+      {snapshot.count > 50 && (
+        <HStack justify="space-between">
+          <Button isDisabled={loading || !page} onClick={() => refresh(page-1)}>Recenti</Button>
+          <Text>{page+1} / {Math.ceil(snapshot.count/50)}</Text>
+          <Button isDisabled={loading || (page+1)*50 >= snapshot.count} onClick={() => refresh(page+1)}>Precedenti</Button>
+        </HStack>
+      )}
 
       {/* Edit Modal */}
       {editingExpense && (
@@ -805,7 +716,7 @@ interface EditExpenseModalProps {
 function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModalProps) {
   const [amount, setAmount] = useState(expense.amount.toString());
   const [category, setCategory] = useState(expense.category);
-  const [createdAt, setCreatedAt] = useState(expense.created_at.split('T')[0]);
+  const [createdAt, setCreatedAt] = useState(italianDay(expense.created_at));
   const [notes, setNotes] = useState(expense.notes || '');
   const [loading, setLoading] = useState(false);
 
@@ -815,7 +726,7 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
     await onSave({
       amount: parseFloat(cleanAmount),
       category,
-      created_at: new Date(createdAt).toISOString(),
+      created_at: editedTimestamp(expense.created_at, createdAt),
       notes
     });
     setLoading(false);
@@ -826,6 +737,7 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
       <ModalOverlay backdropFilter="blur(4px)" />
       <ModalContent borderRadius="3xl" mx={4} p={2}>
         <ModalHeader fontWeight="bold">Modifica Spesa</ModalHeader>
+        {expense.settlement_id && <Text px={6} fontSize="sm">Spesa già saldata. Per cambiare l’importo annulla il conguaglio o registra la differenza.</Text>}
         <ModalCloseButton />
         <ModalBody>
           <VStack spacing={4} align="stretch">
@@ -841,7 +753,9 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
             <Box>
               <Text fontSize="xs" fontWeight="bold" color="gray.400" mb={1} textTransform="uppercase">Importo</Text>
               <Input 
-                type="number" 
+                type="number"
+                title={expense.settlement_id ? "Importo già saldato" : undefined}
+                isReadOnly={!!expense.settlement_id}
                 value={amount} 
                 onChange={(e) => setAmount(e.target.value)}
                 borderRadius="xl"
@@ -876,6 +790,7 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
           </Button>
           <Button 
             colorScheme="blue" 
+            isDisabled={!createdAt || !Number.isFinite(Date.parse(createdAt))}
             onClick={handleSave} 
             isLoading={loading}
             borderRadius="xl"
@@ -889,61 +804,40 @@ function EditExpenseModal({ isOpen, onClose, expense, onSave }: EditExpenseModal
   );
 }
 
-function TabBalance({ userName, toast, expenses, settlements, isSettling, onSettle, onSettlementDeleted }: {
+function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
   userName: string,
   toast: ReturnType<typeof useToast>,
-  expenses: Expense[],
-  settlements: Settlement[],
-  isSettling: boolean,
-  onSettle: (amount: number, settledBy: string) => Promise<Settlement | null>,
-  onSettlementDeleted: (id: string) => void,
+  snapshot: Household,
+  disabled: boolean,
+  refresh: () => void,
 }) {
+  const settlementInFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [confirmation, setConfirmation] = useState<Household | null>(null);
   const { isOpen: isSettleOpen, onOpen: onSettleOpen, onClose: onSettleClose } = useDisclosure();
   const { isOpen: isUndoOpen, onOpen: onUndoOpen, onClose: onUndoClose } = useDisclosure();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
-  // Quanto ha anticipato una persona in una finestra temporale, estremo destro
-  // incluso: la stessa somma serve sia al bilancio corrente sia, a finestra
-  // chiusa, a ricostruire il verso dei conguagli passati.
-  const paidBetween = (who: string, from: number, to: number) =>
-    expenses.reduce((sum, e) => {
-      if (e.created_by !== who) return sum;
-      const at = new Date(e.created_at).getTime();
-      return at > from && at <= to ? sum + e.amount : sum;
-    }, 0);
-
-  // Il bilancio conta solo le spese successive all'ultimo conguaglio. Era un
-  // `.gt('created_at', lastDate)` lato server; ora le spese ci sono gia' tutte
-  // in memoria. La data di ripiego resta identica a prima, cosi' il risultato
-  // non cambia quando non c'e' ancora nessun conguaglio.
-  const since = new Date(settlements[0]?.settled_at ?? FIRST_EXPENSE_EVER).getTime();
-  const asOf = Date.now();
-  const balance = { matteo: paidBetween('Matteo', since, asOf), elena: paidBetween('Elena', since, asOf) };
-  const diff = (balance.matteo - balance.elena) / 2;
-  const amountToSettle = Number(Math.abs(diff).toFixed(2));
-  // Prima arrivava da una `limit(5)` sul server.
-  const recentSettlements = settlements.slice(0, 5);
-
-  // Il conguaglio salva solo l'importo e chi ha premuto il tasto, non il verso:
-  // quello si ricava dalle spese che ha chiuso, cioe' quelle fra il conguaglio
-  // precedente e lui. Verde a chi era a credito e ha incassato, rosso a chi era
-  // a debito e ha restituito i soldi.
+  const balance = snapshot;
+  const { diff, settlements: recentSettlements } = snapshot;
   const settlementColor = (index: number) => {
-    const to = new Date(settlements[index].settled_at).getTime();
-    const from = new Date(settlements[index + 1]?.settled_at ?? FIRST_EXPENSE_EVER).getTime();
-    const windowDiff = paidBetween('Matteo', from, to) - paidBetween('Elena', from, to);
-    // Finestra in pari: succede solo se le spese sono cambiate dopo il
-    // conguaglio, e allora non c'e' un verso da colorare.
-    if (windowDiff === 0) return 'gray.500';
-    const creditor = windowDiff > 0 ? 'Matteo' : 'Elena';
-    return creditor === userName ? 'green.600' : 'red.500';
+    const { creditor } = recentSettlements[index];
+    return !creditor ? 'gray.500' : creditor === userName ? 'green.600' : 'red.500';
   };
 
   const handleSettle = async () => {
+    if (disabled || settlementInFlight.current || !confirmation) return;
+    settlementInFlight.current = true;
+    setSaving(true);
     try {
-      const created = await onSettle(amountToSettle, userName);
-      if (!created) return;
+      const { data: newSettlementId, error } = await supabase.rpc('settle_household', {
+        p_user: userName,
+        p_matteo: confirmation.matteo,
+        p_elena: confirmation.elena,
+        p_last: confirmation.settlements[0]?.id ?? null,
+      });
+      if (error) throw error;
 
       // Trigger confetti celebration
       try {
@@ -971,7 +865,9 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
                   variant="solid" 
                   colorScheme="whiteAlpha" 
                   onClick={async () => {
-                    await deleteSettlement(created.id, true);
+                    if (newSettlementId) {
+                      await deleteSettlement(newSettlementId, true);
+                    }
                     onClose();
                   }}
                 >
@@ -986,6 +882,11 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
     } catch (error: any) {
       console.error('Error settling debt:', error);
       toast({ title: 'Errore durante il saldo', description: error.message, status: 'error' });
+    } finally {
+      refresh();
+      settlementInFlight.current = false;
+      setSaving(false);
+      onSettleClose();
     }
   };
 
@@ -993,7 +894,7 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
     try {
       const { error } = await supabase.rpc('delete_settlement', { p_id: id });
       if (error) throw error;
-      onSettlementDeleted(id);
+      refresh();
       toast({
         title: isUndo ? 'Saldo annullato ↩️' : 'Conguaglio eliminato 🗑️', 
         status: 'info', 
@@ -1014,7 +915,7 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
 
       <VStack py={8} bg="gray.50" borderRadius="3xl" spacing={1}>
         <Text fontSize="sm" color="gray.500" fontWeight="medium">
-          {amountToSettle === 0 ? 'Siete pari!' : diff > 0 ? 'Elena deve dare a Matteo' : 'Matteo deve dare a Elena'}
+          {diff > 0 ? 'Elena deve dare a Matteo' : diff < 0 ? 'Matteo deve dare a Elena' : 'Siete pari!'}
         </Text>
         <Text fontSize="5xl" fontFamily="mono" fontWeight="black" color="gray.900">
           €{Math.abs(diff).toFixed(2)}
@@ -1044,8 +945,8 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
         size="lg" 
         height="60px"
         borderRadius="2xl"
-        onClick={onSettleOpen}
-        isDisabled={amountToSettle === 0 || isSettling}
+        onClick={() => { setConfirmation(snapshot); onSettleOpen(); }}
+        isDisabled={disabled || saving || diff === 0}
         _hover={{ bg: 'gray.800' }}
       >
         Salda Debito 🤝
@@ -1065,7 +966,7 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
             </AlertDialogHeader>
 
             <AlertDialogBody>
-              Sei sicuro di voler segnare il debito di <Text as="span" fontWeight="bold">€{Math.abs(diff).toFixed(2)}</Text> come saldato? 
+              Sei sicuro di voler segnare il debito di <Text as="span" fontWeight="bold">€{Math.abs(confirmation?.diff ?? 0).toFixed(2)}</Text> come saldato?
               Verrà creato un nuovo conguaglio e il bilancio verrà azzerato.
             </AlertDialogBody>
 
@@ -1073,7 +974,7 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
               <Button ref={cancelRef} onClick={onSettleClose} variant="ghost" borderRadius="xl">
                 Annulla
               </Button>
-              <Button colorScheme="green" isDisabled={amountToSettle === 0 || isSettling} onClick={() => { handleSettle(); onSettleClose(); }} ml={3} borderRadius="xl">
+              <Button colorScheme="green" isLoading={saving} isDisabled={disabled} onClick={handleSettle} ml={3} borderRadius="xl">
                 Sì, Salda
               </Button>
             </AlertDialogFooter>
@@ -1087,7 +988,7 @@ function TabBalance({ userName, toast, expenses, settlements, isSettling, onSett
           {recentSettlements.map((s, index) => (
             <Flex key={s.id} justify="space-between" align="center" fontSize="xs" fontWeight="bold" w="full">
               <HStack spacing={4}>
-                <Text color="gray.500">{new Date(s.settled_at).toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' })}</Text>
+                <Text color="gray.500">{new Date(s.settled_at).toLocaleDateString('it-IT', { ...rome, day: '2-digit', month: 'short', year: 'numeric' })}</Text>
                 <Text fontFamily="mono" color={settlementColor(index)}>€{s.amount.toFixed(2)}</Text>
               </HStack>
               {index === 0 && (
