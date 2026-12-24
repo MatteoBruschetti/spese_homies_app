@@ -1,39 +1,39 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Spese Homies
 
-# Run and deploy your AI Studio app
+Spese Homies è l’app che Matteo ed Elena usano per registrare le spese di coppia, consultare lo storico e calcolare il saldo da conguagliare.
 
-This contains everything you need to run your app locally.
+Il frontend usa React, TypeScript, Vite e Chakra UI. L’app accede ai dati tramite l’API PostgREST di Supabase e autorizza l’accesso tramite token di attivazione del dispositivo. Il codice è su GitHub e l’app è pubblicata su Vercel.
 
-View your app in AI Studio: https://ai.studio/apps/ad1b82de-b33d-4c8e-83d3-450ae8f9eebe
+## Sviluppo locale
 
-## Run Locally
-
-**Prerequisites:**  Node.js
-
-1. Install dependencies:
-   `npm install`
-2. Create a `.env.local` file in the project root with your Supabase credentials
-   (see [Environment variables](#environment-variables) below)
-3. Run the app:
-   `npm run dev`
-
-## Environment variables
-
-`.env.local` is git-ignored and never committed. Create it locally with:
+Usa Node.js 22 (dalla versione 22.12) e npm. Esegui questi comandi dalla radice del repository.
 
 ```sh
-VITE_SUPABASE_URL="https://<your-project>.supabase.co"
-VITE_SUPABASE_ANON_KEY="<your-publishable-anon-key>"
+npm ci
+test -e .env.local || cp .env.example .env.local
 ```
 
-| Variable | Required | Notes |
-| --- | --- | --- |
-| `VITE_SUPABASE_URL` | yes | Supabase project URL. |
-| `VITE_SUPABASE_ANON_KEY` | yes | Publishable anon key. |
+Spese Homies usa un unico database Supabase, quello di produzione. Per accedere all’app in locale con i dati reali, imposta entrambe le variabili in `.env.local`.
 
-Both are `VITE_`-prefixed, so Vite embeds them in the client bundle by design —
-only ever put publishable values here. Secrets (service-role keys, database
-passwords, third-party API keys) must never be exposed to the client: keep them
-server-side, in Supabase Edge Functions or your hosting provider's secret store.
+| Variabile | Valore |
+| --- | --- |
+| `VITE_SUPABASE_URL` | URL del progetto Supabase di produzione. |
+| `VITE_SUPABASE_ANON_KEY` | Chiave pubblicabile del progetto di produzione o chiave legacy `anon`. |
+
+I valori in `.env.example` sono segnaposto. Il client usa il valore di produzione per ciascuna variabile mancante. Vite include le variabili `VITE_` nel bundle del browser, quindi usa solo valori pubblicabili e tieni chiavi private e token di attivazione fuori dal repository. Git ignora `.env.local`.
+
+```sh
+npm run dev
+```
+
+Apri `http://localhost:3000`. L’accesso ai dati reali richiede un token di attivazione del dispositivo.
+
+## Verifiche locali
+
+Le verifiche automatiche devono usare dati simulati e sostituire le chiamate a Supabase con mock. Escludi qualsiasi operazione sul database di produzione, comprese le letture. Per la build di verifica, imposta valori fittizi per entrambe le variabili Supabase.
+
+```sh
+npm run lint
+VITE_SUPABASE_URL=https://supabase.example.invalid \
+  VITE_SUPABASE_ANON_KEY=placeholder npm run build
+```
