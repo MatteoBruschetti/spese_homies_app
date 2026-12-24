@@ -651,7 +651,7 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
         <Text fontSize="xs" fontWeight="bold" color="gray.400" textTransform="uppercase" mb={3} mt={6}>Media mensile per categoria</Text>
         <HStack overflowX="auto" pb={2} spacing={4}>
           {catStats.length > 0 ? catStats.map(cat => (
-            <VStack key={cat.name} align="start" minW="120px" bg="gray.50" p={3} borderRadius="xl" border="1px solid" borderColor="gray.100">
+            <VStack key={cat.name} align="start" minW="120px" bg="gray.50" p={3} borderRadius="xl">
               <Text fontSize="xs" color="gray.500" fontWeight="medium">{cat.emoji} {cat.name}</Text>
               <Text fontWeight="bold" fontSize="lg">€{Math.floor(cat.monthlyAvg)}</Text>
             </VStack>
