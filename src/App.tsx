@@ -638,12 +638,12 @@ function TabHistory({ expenses, loading, onDeleted, onUpdated }: {
       <Box bg="white" p={6} borderRadius="3xl" shadow="sm" border="1px solid" borderColor="gray.100">
         <Heading size="md" mb={4} fontWeight="bold">Riepilogo spese di coppia</Heading>
         <SimpleGrid columns={2} spacing={4}>
-          <Box p={4} bg="blue.50" borderRadius="2xl">
-            <Text fontSize="10px" fontWeight="black" color="blue.600" textTransform="uppercase" mb={1}>Media mensile</Text>
+          <Box p={4} bg="gray.50" borderRadius="2xl">
+            <Text fontSize="10px" fontWeight="black" color="gray.600" textTransform="uppercase" mb={1}>Media mensile</Text>
             <Text fontSize="2xl" fontWeight="bold">€{Math.floor(monthlyAvg)}</Text>
           </Box>
-          <Box p={4} bg="green.50" borderRadius="2xl">
-            <Text fontSize="10px" fontWeight="black" color="green.600" textTransform="uppercase" mb={1}>Media annuale</Text>
+          <Box p={4} bg="gray.50" borderRadius="2xl">
+            <Text fontSize="10px" fontWeight="black" color="gray.600" textTransform="uppercase" mb={1}>Media annuale</Text>
             <Text fontSize="2xl" fontWeight="bold">€{Math.floor(yearlyAvg)}</Text>
           </Box>
         </SimpleGrid>
