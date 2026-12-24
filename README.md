@@ -75,3 +75,15 @@ pg_restore --no-owner --exit-on-error --single-transaction --dbname="${DB_ISOLAT
 Controllare conteggi e totali prima di qualunque recupero. Configurazioni di
 Vercel, ruoli globali e segreti esterni non fanno parte del dump.
 Per i test locali usare `npm test` con dati simulati in PGlite.
+
+## Dispositivi e persona predefinita
+
+La funzione `device_profile` verifica la chiave presente sul dispositivo. Una
+chiave revocata richiede una nuova attivazione. Un problema di connessione
+permette di riprovare senza cancellare la chiave o le bozze.
+
+Per i nuovi dispositivi usare etichette con suffisso `-matteo` o `-elena`.
+Se manca il suffisso, l’app chiede di scegliere una persona all’apertura.
+Toccando il nome si cambia persona fino al prossimo caricamento della pagina.
+Il nome identifica chi ha pagato. L’accesso al bilancio condiviso dipende
+sempre dalla chiave del dispositivo.

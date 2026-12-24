@@ -1,34 +1,19 @@
 /// <reference types="vite/client" />
 import { PostgrestClient } from '@supabase/postgrest-js';
 
-const DEVICE_TOKEN_KEY = 'device_token';
+import { parseToken, parseProfile } from './device';
 
-/**
- * Il token che autorizza questo dispositivo. Non sta nel bundle ne' nel repo:
- * arriva una volta sola nel frammento della URL di attivazione (`#t=<64 hex>`)
- * e da li' finisce in localStorage.
- *
- * Il frammento non viene mai inviato al server, quindi non compare nei log di
- * Vercel ne' nell'header Referer. Lo rimuoviamo comunque subito dalla barra
- * degli indirizzi, cosi' il token non resta nella cronologia del browser.
- *
- * localStorage e' la fonte durevole e non il frammento perche' manifest.json
- * dichiara `start_url: "/"`: lanciando la web app dalla schermata Home il
- * frammento andrebbe perso, mentre localStorage sopravvive.
- */
+export const DEVICE_TOKEN_KEY = 'device_token';
+
 function readDeviceToken(): string | null {
-  const fromHash = window.location.hash.match(/[#&]t=([0-9a-f]{64})/i)?.[1];
-  if (fromHash) {
-    try {
-      localStorage.setItem(DEVICE_TOKEN_KEY, fromHash);
-    } catch {
-      // Storage negato (navigazione privata): il token vale per questa sessione.
-    }
+  const hash = window.location.hash;
+  if (/[#&]t=/.test(hash)) {
     history.replaceState(null, '', window.location.pathname + window.location.search);
-    return fromHash;
+    // Non sostituire una chiave funzionante finché Supabase non conferma la nuova.
+    return parseToken(hash);
   }
   try {
-    return localStorage.getItem(DEVICE_TOKEN_KEY);
+    return parseToken(localStorage.getItem(DEVICE_TOKEN_KEY) || '');
   } catch {
     return null;
   }
@@ -36,24 +21,13 @@ function readDeviceToken(): string | null {
 
 export const deviceToken = readDeviceToken();
 
-/** Formato del token: i due UUID concatenati generati da `devices`. */
-export const DEVICE_TOKEN_RE = /^[0-9a-f]{64}$/i;
-
-/**
- * Attivazione manuale. Serve soprattutto su iOS: una web app aggiunta alla
- * schermata Home ha un contenitore di storage separato da Safari e non ha barra
- * degli indirizzi, quindi il link di attivazione non e' apribile da dentro.
- * Accetta sia il token nudo sia il link di attivazione completo.
- */
-export function saveDeviceToken(input: string): boolean {
-  const token = input.trim().replace(/^.*[#&]t=/, '');
-  if (!DEVICE_TOKEN_RE.test(token)) return false;
+export function rememberToken(token: string): boolean {
   try {
     localStorage.setItem(DEVICE_TOKEN_KEY, token);
+    return true;
   } catch {
     return false;
   }
-  return true;
 }
 
 function getRestUrl(url: string): string | null {
@@ -65,27 +39,7 @@ function getRestUrl(url: string): string | null {
   }
 }
 
-/**
- * Solo PostgREST, non il client Supabase completo.
- *
- * `createClient` costruisce auth, realtime e storage dentro al costruttore,
- * quindi il tree-shaking non riesce a toglierli anche se non vengono mai
- * chiamati: erano 172 KB non compressi (48 KB gzip, il 21% del bundle) per
- * codice morto. L'app parla solo di `from()` e `rpc()`, cioe' PostgREST.
- *
- * La versione e' fissata esatta e uguale a quella che supabase-js risolveva,
- * cosi' questo resta un cambio di confezione e non un aggiornamento nascosto.
- *
- * Gli header replicano quelli che supabase-js produceva a ogni richiesta:
- * `apikey` e `Authorization` li aggiungeva il suo wrapper di fetch, prendendo
- * la anon key perche' nessuna sessione di Supabase Auth e' mai esistita in
- * questa app (l'autorizzazione passa da `x-device-token`). Verificato: le nove
- * chiamate dell'app generano richieste HTTP identiche byte per byte.
- *
- * Se un giorno si adotta Supabase Auth servira' `@supabase/auth-js` e un
- * `fetch` personalizzato che rilegge il token di sessione a ogni richiesta.
- */
-function createSupabaseClient() {
+function createSupabaseClient(token: string | null) {
   const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
   const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
 
@@ -111,14 +65,28 @@ function createSupabaseClient() {
         apikey: supabaseAnonKey,
         Authorization: `Bearer ${supabaseAnonKey}`,
         'X-Client-Info': 'postgrest-js/2.105.4',
-        ...(deviceToken ? { 'x-device-token': deviceToken } : {}),
+        ...(token ? { 'x-device-token': token } : {}),
       },
     }),
     error: null,
   };
 }
 
-export const { client: supabase, error: supabaseConfigurationError } = createSupabaseClient();
+export const { client: supabase, error: supabaseConfigurationError } = createSupabaseClient(deviceToken);
+
+export async function checkDevice(token: string, signal: AbortSignal) {
+  const client = token === deviceToken ? supabase : createSupabaseClient(token).client;
+  const { data, error } = await client.rpc('device_profile').abortSignal(signal);
+  if (error) throw error;
+  return parseProfile(data);
+}
+
+// Le RPC di lettura e scrittura verificano il token nella stessa transazione.
+export function checkAccessError(error: { message: string } | null) {
+  if (error?.message?.startsWith('Dispositivo non autorizzato')) {
+    window.dispatchEvent(new Event('device-denied'));
+  }
+}
 
 export interface Expense {
   revision: string;

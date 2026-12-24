@@ -39,6 +39,23 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
     insert into devices(label,token_hash) values('test',device_token_hash()); set role anon;`);
   await assert.rejects(query("insert into expenses(amount,created_by) values(1,'Elena')"));
   await db.exec("reset role; insert into expenses(amount,created_by,created_at) values(3,'Elena',now()+interval '1 year'); set role anon");
+  const profile = async () => (await query('select device_profile() as profile')).profile;
+  assert.deepEqual(await profile(),{status:'active',person:null});
+  for (const [label,person] of [['mock-android-matteo','Matteo'],['mock-ios-elena','Elena'],['mock-mac-matteo','Matteo']]) {
+    await db.exec(`reset role; update devices set label='${label}' where token_hash=device_token_hash(); set role anon;`);
+    assert.deepEqual(await profile(),{status:'active',person});
+  }
+  await db.exec('reset role; update devices set revoked_at=now() where token_hash=device_token_hash(); set role anon;');
+  assert.deepEqual(await profile(),{status:'revoked'});
+  await assert.rejects(page(),/autorizzato/);
+  await assert.rejects(query("select save_expense(gen_random_uuid(),1,'Casa','Elena',null)"),/autorizzato/);
+  await assert.rejects(query('select * from devices'));
+  await db.exec(`set request.headers = '{"x-device-token":"unknown"}'`);
+  assert.deepEqual(await profile(),{status:'invalid'});
+  await db.exec(`set request.headers = '{}'`);
+  assert.deepEqual(await profile(),{status:'invalid'});
+  await db.exec(`reset role; set request.headers = '{"x-device-token":"mock"}';
+    update devices set revoked_at=null where token_hash=device_token_hash(); set role anon;`);
   const first = await page();
   const last = first.settlements[0].id;
   assert.equal(first.settlements[0].creditor,'Elena');
@@ -153,4 +170,17 @@ test('Importi in centesimi, senza troncamenti o arrotondamenti impliciti', () =>
   assert.equal(cents(parseAmount('1,15')),115);
   assert.equal(cents(parseAmount('.01')),1);
   assert.equal(cents(0.10)+cents(0.20),30);
+});
+
+test('Attivazione da link o chiave e profili validi', async () => {
+  const {parseToken, parseProfile} = await import('../src/lib/device.ts');
+  const token = 'ab'.repeat(32);
+  assert.equal(parseToken('https://example.invalid/#t='+token), token);
+  assert.equal(parseToken(' '+token.toUpperCase()+' '), token);
+  assert.equal(parseToken(token+'a'), null);
+  assert.equal(parseToken('https://example.invalid/?t='+token), null);
+  assert.equal(parseProfile({status:'active',person:'Elena'}).person, 'Elena');
+  assert.deepEqual(parseProfile({status:'revoked',person:'Matteo'}),{status:'revoked'});
+  assert.throws(()=>parseProfile({status:'active',person:'Altro'}));
+  assert.throws(()=>parseProfile(null));
 });

@@ -1,3 +1,4 @@
+import { parseToken, Person, Profile } from './lib/device';
 import { cents, parseAmount } from './lib/money';
 import { clearDraft, Draft, loadDraft, newDraft, storeDraft } from './lib/draft';
 import { italianDay, editedTimestamp, monthsCovered, rome } from './lib/dates';
@@ -47,7 +48,7 @@ import {
   Select,
   Textarea,
 } from '@chakra-ui/react';
-import { supabase, deviceToken, saveDeviceToken, Expense, Settlement } from './lib/supabase';
+import { supabase, deviceToken, checkDevice, checkAccessError, DEVICE_TOKEN_KEY, rememberToken, Expense, Settlement } from './lib/supabase';
 import confetti from 'canvas-confetti';
 
 // --- Constants ---
@@ -61,31 +62,6 @@ const CATEGORIES = [
 ];
 
 const HIDDEN_DEFAULT_CATEGORY = { name: 'Altro', emoji: '❓' };
-
-// --- Hooks ---
-function useUserIdentity() {
-  const [user, setUser] = useState<string | null>(localStorage.getItem('user_name'));
-
-  useEffect(() => {
-    if (!user) {
-      const ua = navigator.userAgent.toLowerCase();
-      const isIOS = /iphone|ipad|ipod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-      const isAndroid = /android/.test(ua);
-      
-      let detectedUser = 'Matteo'; // Default fallback
-      if (isIOS) {
-        detectedUser = 'Elena';
-      } else if (isAndroid) {
-        detectedUser = 'Matteo';
-      }
-
-      localStorage.setItem('user_name', detectedUser);
-      setUser(detectedUser);
-    }
-  }, [user]);
-
-  return user;
-}
 
 // --- Types ---
 type Tab = 'ADD' | 'HISTORY' | 'BALANCE';
@@ -127,6 +103,7 @@ function useExpenseData(tab: Tab) {
     try {
       const { data, error } = await supabase.rpc('household_page', { p_page: target }).abortSignal(abort.signal);
       if (id !== request.current) return;
+      checkAccessError(error);
       if (error || !data) throw error;
       const result = data as Household;
       if (target && target * 50 >= result.count) {
@@ -172,8 +149,132 @@ function useExpenseData(tab: Tab) {
   return { snapshot, page, loading, failed, refresh };
 }
 
+type Access = Profile | { status: 'checking' | 'offline' | 'missing' | 'storage' };
+
 export default function App() {
-  const userName = useUserIdentity();
+  const [access, setAccess] = useState<Access>({ status: deviceToken ? 'checking' : 'missing' });
+  const [temporary, setTemporary] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const toast = useToast();
+
+  const verify = useCallback(async (token: string, manual = false) => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const result = await checkDevice(token, controller.signal);
+      if (request.current !== controller) return;
+      setOffline(false);
+      if (result.status === 'active') {
+        const saved = rememberToken(token);
+        if (token !== deviceToken) {
+          if (saved) window.location.reload();
+          else setAccess({ status: 'storage' });
+          return;
+        }
+        setTemporary(!saved);
+      } else {
+        toast.closeAll();
+      }
+      setAccess(result);
+    } catch {
+      if (request.current !== controller) return;
+      setOffline(true);
+      // Un guasto di rete non invalida il dispositivo né cancella le bozze.
+      if (!manual) setAccess(prev => prev.status === 'active' ? prev : { status: 'offline' });
+    } finally {
+      clearTimeout(timeout);
+      if (request.current === controller) {
+        request.current = null;
+        setBusy(false);
+      }
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === null || (event.key === DEVICE_TOKEN_KEY && event.newValue !== deviceToken)) {
+        window.location.reload();
+      }
+    };
+    const activateLink = () => {
+      if (/[#&]t=/.test(window.location.hash)) window.location.reload();
+    };
+    window.addEventListener('hashchange', activateLink);
+    window.addEventListener('storage', changed);
+    return () => {
+      window.removeEventListener('hashchange', activateLink);
+      window.removeEventListener('storage', changed);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!deviceToken) return;
+    void verify(deviceToken);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [verify]);
+
+  useEffect(() => {
+    if (!deviceToken || (access.status !== 'active' && access.status !== 'offline')) return;
+    const wake = () => {
+      if (document.visibilityState === 'visible') void verify(deviceToken);
+    };
+    const denied = () => {
+      toast.closeAll();
+      setAccess({ status: 'checking' });
+      request.current?.abort();
+      request.current = null;
+      void verify(deviceToken);
+    };
+    const timer = window.setInterval(wake, 45000);
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    window.addEventListener('focus', wake);
+    window.addEventListener('device-denied', denied);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('device-denied', denied);
+    };
+  }, [access.status, verify, toast]);
+
+  if (access.status === 'checking' || access.status === 'offline') {
+    return <Center minH="100vh" px={6}>
+      <VStack textAlign="center">
+        {access.status === 'checking' ? <Text>Verifica dispositivo…</Text> : <>
+          <Heading size="md">Verifica non riuscita</Heading>
+          <Text>Controlla la connessione. La chiave e le bozze sono conservate sul dispositivo.</Text>
+          <Button isLoading={busy} onClick={() => verify(deviceToken)}>Riprova</Button>
+        </>}
+      </VStack>
+    </Center>;
+  }
+  if (access.status !== 'active') {
+    return <DeviceNotEnrolled status={access.status} offline={offline} busy={busy}
+      onActivate={token => verify(token, true)} />;
+  }
+  return (
+    <React.Fragment key={access.person ?? 'shared'}>
+      <HouseholdApp person={access.person} temporary={temporary} offline={offline} />
+    </React.Fragment>
+  );
+}
+
+function HouseholdApp({ person, temporary, offline }: {
+  person: Person | null;
+  temporary: boolean;
+  offline: boolean;
+}) {
+  const [userName, setUserName] = useState<Person | null>(person);
   const [activeTab, setActiveTab] = useState<Tab>('ADD');
   const toast = useToast({
     position: 'top',
@@ -182,11 +283,13 @@ export default function App() {
   });
   const data = useExpenseData(activeTab);
 
-  // Senza token il database non risponderebbe comunque nulla: meglio dirlo
-  // esplicitamente che mostrare un'app vuota e muta.
-  if (!deviceToken) return <DeviceNotEnrolled />;
-
-  if (!userName) return null;
+  if (!userName) return (
+    <Center minH="100vh"><VStack spacing={4}>
+      <Heading size="md">Chi usa questo dispositivo?</Heading>
+      <HStack>{(['Matteo','Elena'] as const).map(name =>
+        <Button key={name} onClick={() => setUserName(name)}>{name}</Button>)}</HStack>
+    </VStack></Center>
+  );
 
   return (
     <ChakraProvider>
@@ -199,26 +302,19 @@ export default function App() {
                 Spese di Coppia 💖
               </Heading>
               <Text color="gray.500" fontSize="sm">
-                Bentornato, <Box 
-                  as="span" 
-                  fontWeight="semibold" 
-                  color="blue.600" 
-                  cursor="pointer"
-                  _hover={{ color: 'blue.400', textDecoration: 'underline' }}
-                  onClick={() => {
-                    const newUser = userName === 'Matteo' ? 'Elena' : 'Matteo';
-                    localStorage.setItem('user_name', newUser);
-                    window.location.reload();
-                  }}
-                >
-                  {userName}
-                </Box>! 👋
+                Stai usando l’app come{' '}
+                <Button size="sm" variant="link" colorScheme="blue"
+                  title="Cambia persona" onClick={() => setUserName(userName === 'Matteo' ? 'Elena' : 'Matteo')}>
+                  {userName} ⇄
+                </Button>
               </Text>
             </VStack>
           </Flex>
 
           {/* Main Content */}
-          <Box minH="60vh">
+          <Box key={userName} minH="60vh">
+            {temporary && <Text mb={3}>Memoria locale non disponibile. L’attivazione vale per questa sessione.</Text>}
+            {offline && <Text color="orange.700" mb={3}>Verifica dispositivo sospesa. Controlla la connessione.</Text>}
             {data.failed && (
               <Box bg="orange.50" p={3} mb={3} borderRadius="xl">
                 Dati non aggiornati. Controlla la connessione e l’attivazione.
@@ -282,16 +378,19 @@ export default function App() {
 
 // --- Sub-components (Tabs) ---
 
-function DeviceNotEnrolled() {
+function DeviceNotEnrolled({ status, offline, busy, onActivate }: {
+  status: string;
+  offline: boolean;
+  busy: boolean;
+  onActivate: (token: string) => void;
+}) {
   const [value, setValue] = useState('');
   const [failed, setFailed] = useState(false);
 
   const activate = () => {
-    if (saveDeviceToken(value)) {
-      window.location.reload();
-    } else {
-      setFailed(true);
-    }
+    const token = parseToken(value);
+    if (!token) setFailed(true);
+    else onActivate(token);
   };
 
   return (
@@ -311,12 +410,19 @@ function DeviceNotEnrolled() {
           textAlign="center"
         >
           <Text fontSize="5xl">🔒</Text>
-          <Heading size="md" fontWeight="bold">Dispositivo da attivare</Heading>
-          <Text fontSize="sm" color="gray.500">
-            Incolla qui la chiave di questo dispositivo, o il link di attivazione
-            completo. Va fatto una volta sola: l'app se la ricorda.
+          <Heading size="md" fontWeight="bold">
+            {status === 'revoked' ? 'Accesso revocato' : status === 'invalid' ? 'Chiave non riconosciuta' : 'Dispositivo da attivare'}
+          </Heading>
+          <Text fontSize="sm" color="gray.600">
+            {status === 'revoked' && 'Questa chiave è stata disattivata. Per rientrare serve una nuova chiave. '}
+            Incolla la chiave valida di questo dispositivo o il link di attivazione completo.
           </Text>
+          {offline && <Text role="alert">Verifica non riuscita. Controlla la connessione e riprova.</Text>}
+          {status === 'storage' && <Text role="alert">Abilita la memoria del browser per salvare la chiave.</Text>}
           <Input
+            type="password"
+            autoComplete="off"
+            isDisabled={busy}
             value={value}
             onChange={(e) => { setValue(e.target.value); setFailed(false); }}
             placeholder="chiave o link di attivazione"
@@ -333,7 +439,7 @@ function DeviceNotEnrolled() {
               Chiave non valida. Devono essere 64 caratteri esadecimali.
             </Text>
           )}
-          <Button type="submit" colorScheme="blue" borderRadius="xl" w="full" isDisabled={!value.trim()}>
+          <Button type="submit" colorScheme="blue" borderRadius="xl" w="full" isLoading={busy} isDisabled={!value.trim()}>
             Attiva
           </Button>
           <Text fontSize="xs" color="gray.400">
@@ -411,6 +517,7 @@ function TabAdd({ userName, toast, onAdded }: {
         p_user: userName,
         p_notes: notes.trim() || null,
       }).abortSignal(abort.signal);
+      checkAccessError(error);
       if (error || data !== draft.id) throw error;
       reset();
       onAdded();
@@ -595,12 +702,14 @@ function TabHistory({ snapshot, loading, page, refresh }: {
 
   const openTrash = () => run(async () => {
     const { data, error } = await supabase.rpc('expense_trash');
+    checkAccessError(error);
     if (error || !Array.isArray(data)) throw error;
     setTrash(data);
   });
 
   const restore = (ticket: string) => run(async () => {
     const { data, error } = await supabase.rpc('restore_expense', { p_archive_id: ticket });
+    checkAccessError(error);
     if (error || !data) throw error;
     setTrash(prev => prev?.filter(item => item.archive_id !== ticket) ?? null);
     refresh();
@@ -611,6 +720,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
     if (!window.confirm(`Spostare nel cestino "${exp.notes || exp.category}" di €${exp.amount.toFixed(2)}? Potrai recuperarla per 30 giorni.`)) return;
     void run(async () => {
       const { data: ticket, error } = await supabase.rpc('trash_expense', { p_id: exp.id, p_revision: exp.revision });
+      checkAccessError(error);
       if (error || !ticket) throw error;
       refresh();
       toast({ duration: 7000, position: 'top', render: ({ onClose }) => (
@@ -639,6 +749,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
         p_notes: updatedExpense.notes ?? null,
       });
 
+      checkAccessError(error);
       if (error) throw error;
 
       toast({ title: 'Spesa aggiornata! ✅', status: 'success', duration: 2000 });
@@ -974,6 +1085,7 @@ function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
         p_elena: confirmation.elena,
         p_last: confirmation.settlements[0]?.id ?? null,
       });
+      checkAccessError(error);
       if (error) throw error;
 
       // Trigger confetti celebration
@@ -1030,6 +1142,7 @@ function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
   const deleteSettlement = async (id: string, isUndo: boolean = false) => {
     try {
       const { error } = await supabase.rpc('delete_settlement', { p_id: id });
+      checkAccessError(error);
       if (error) throw error;
       refresh();
       toast({
