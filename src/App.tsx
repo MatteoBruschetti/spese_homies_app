@@ -1,3 +1,4 @@
+import { clearDraft, Draft, loadDraft, newDraft, storeDraft } from './lib/draft';
 import { italianDay, editedTimestamp, monthsCovered, rome } from './lib/dates';
 /**
  * @license
@@ -210,9 +211,10 @@ export default function App() {
                 <Button size="sm" onClick={() => data.refresh()} isLoading={data.loading}>Riprova</Button>
               </Box>
             )}
-            {activeTab === 'ADD' ? (
+            <Box display={activeTab === 'ADD' ? 'block' : 'none'}>
               <TabAdd userName={userName} toast={toast} onAdded={() => data.refresh(0)} />
-            ) : !data.snapshot ? (
+            </Box>
+            {activeTab === 'ADD' ? null : !data.snapshot ? (
               data.loading && <Center py={10}>Caricamento…</Center>
             ) : activeTab === 'HISTORY' ? (
               <TabHistory snapshot={data.snapshot} loading={data.loading}
@@ -351,49 +353,64 @@ function TabAdd({ userName, toast, onAdded }: {
   toast: ReturnType<typeof useToast>,
   onAdded: () => void,
 }) {
-  const [amount, setAmount] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [notes, setNotes] = useState('');
+  const [draft, setDraft] = useState(() => loadDraft(userName));
+  const { amount, selectedCategory, notes, pending } = draft;
   const [loading, setLoading] = useState(false);
+  const [localError, setLocalError] = useState(false);
+  const sending = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
+  const change = (patch: Partial<Draft>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    setLocalError(!storeDraft(userName, next));
+  };
+
+  const reset = () => {
+    clearDraft(userName, draft.id);
+    setDraft(newDraft());
+    setLocalError(false);
+  };
+
   const handleAdd = async () => {
-    const cleanAmount = typeof amount === 'string' ? amount.replace(',', '.') : amount;
-    const numAmount = parseFloat(cleanAmount);
-    
-    if (isNaN(numAmount) || numAmount <= 0) {
-      toast({ title: 'Inserisci una cifra valida', status: 'error', variant: 'subtle' });
+    if (sending.current) return;
+    const clean = amount.trim().replace(',', '.');
+    const numAmount = Number(clean);
+    if (!/^\d*\.?\d{1,2}$/.test(clean) || !(numAmount > 0 && numAmount <= 100000)) {
+      toast({ title: 'Inserisci un importo valido con al massimo due decimali', status: 'error' });
       return;
     }
 
+    sending.current = true;
     setLoading(true);
+    change({ pending: true });
+    const abort = new AbortController();
+    const timeout = window.setTimeout(() => abort.abort(), 15000);
     try {
-      const { data, error } = await supabase.from('expenses').insert({
-        amount: numAmount,
-        category: selectedCategory || 'Altro',
-        created_by: userName,
-        notes: notes.trim() || null,
-      }).select();
-
-      if (error) throw error;
+      const { data, error } = await supabase.rpc('save_expense', {
+        p_id: draft.id,
+        p_amount: numAmount,
+        p_category: selectedCategory || 'Altro',
+        p_user: userName,
+        p_notes: notes.trim() || null,
+      }).abortSignal(abort.signal);
+      if (error || data !== draft.id) throw error;
+      reset();
       onAdded();
-
-      toast({ title: 'Spesa aggiunta! ⚡', status: 'success', duration: 2000 });
-      setAmount('');
-      setSelectedCategory(null);
-      setNotes('');
+      toast({ title: 'Spesa salvata! ⚡', status: 'success', duration: 2000 });
     } catch (error: any) {
-      console.error('Error adding expense:', error);
-      toast({ 
-        title: 'Errore durante il salvataggio', 
-        description: error.message || 'Errore di connessione al database', 
-        status: 'error' 
+      toast({
+        title: 'Salvataggio non confermato',
+        description: error?.code === 'P0001' ? error.message : 'Puoi riprovare senza duplicare la spesa.',
+        status: 'warning',
       });
     } finally {
+      clearTimeout(timeout);
+      sending.current = false;
       setLoading(false);
     }
   };
@@ -416,6 +433,18 @@ function TabAdd({ userName, toast, onAdded }: {
         <Heading size="md" fontWeight="bold">Aggiungi Spesa</Heading>
       </HStack>
 
+      {localError && <Text color="red.600" fontSize="sm">Memoria locale non disponibile. Se chiudi l’app puoi perdere la bozza.</Text>}
+      {(amount || selectedCategory || notes) && !loading && (
+        <Box bg="gray.50" p={3} borderRadius="xl">
+          <Text fontSize="sm">{pending
+            ? 'Salvataggio da verificare. Riprova con gli stessi dati senza creare duplicati.'
+            : localError ? 'Bozza in memoria' : 'Bozza salvata su questo dispositivo'}</Text>
+          <Button size="sm" type="button" mt={1} variant="link" onClick={() => {
+            if (window.confirm('Scartare la bozza? Le spese già registrate resteranno nello storico.')) reset();
+          }}>Scarta bozza</Button>
+        </Box>
+      )}
+
       <VStack align="stretch" spacing={2}>
         <Text fontSize="xs" fontWeight="bold" color="gray.400" textTransform="uppercase">Importo</Text>
         <Box position="relative">
@@ -425,7 +454,8 @@ function TabAdd({ userName, toast, onAdded }: {
           <Input
             ref={inputRef}
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            isDisabled={pending}
+            onChange={(e) => change({ amount: e.target.value })}
             placeholder="0,00"
             variant="unstyled"
             bg="gray.50"
@@ -453,7 +483,8 @@ function TabAdd({ userName, toast, onAdded }: {
               height="80px"
               variant="outline"
               borderRadius="2xl"
-              onClick={() => setSelectedCategory(prev => prev === cat.name ? null : cat.name)}
+              isDisabled={pending}
+              onClick={() => change({ selectedCategory: selectedCategory === cat.name ? null : cat.name })}
               border="2px solid"
               borderColor={selectedCategory === cat.name ? 'blue.100' : 'gray.100'}
               bg={selectedCategory === cat.name ? 'blue.50' : 'white'}
@@ -473,7 +504,9 @@ function TabAdd({ userName, toast, onAdded }: {
         <Text fontSize="xs" fontWeight="bold" color="gray.400" textTransform="uppercase">Nota</Text>
         <Input
           value={notes}
-          onChange={(e) => setNotes(e.target.value)}
+          isDisabled={pending}
+          maxLength={2000}
+          onChange={(e) => change({ notes: e.target.value })}
           placeholder="Inserisci una nota"
           variant="unstyled"
           bg="gray.50"
@@ -498,11 +531,16 @@ function TabAdd({ userName, toast, onAdded }: {
         boxShadow="0 10px 20px -5px rgba(66, 153, 225, 0.4)"
         mt={4}
       >
-        Aggiungi Ora
+        {pending ? 'Riprova il salvataggio' : 'Aggiungi Ora'}
       </Button>
     </VStack>
   );
 }
+
+type TrashItem = Pick<Expense, 'amount' | 'category' | 'notes' | 'created_by' | 'created_at'> & {
+  archive_id: string;
+  archived_at: string;
+};
 
 function TabHistory({ snapshot, loading, page, refresh }: {
   snapshot: Household,
@@ -520,15 +558,56 @@ function TabHistory({ snapshot, loading, page, refresh }: {
     setEditingExpense(null);
   };
 
-  const deleteExpense = async (id: string) => {
+  const [trash, setTrash] = useState<TrashItem[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+
+  const run = async (action: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
     try {
-      const { error } = await supabase.rpc('delete_expense', { p_id: id });
-      if (error) throw error;
-      refresh();
+      await action();
     } catch (error: any) {
-      console.error('Error deleting expense:', error);
-      toast({ title: 'Errore durante l\'eliminazione', description: error.message, status: 'error' });
+      refresh();
+      toast({ title: 'Operazione non confermata', status: 'error',
+        description: error?.code === 'P0001' ? error.message : 'Controlla la connessione e riapri il cestino.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
+  };
+
+  const openTrash = () => run(async () => {
+    const { data, error } = await supabase.rpc('expense_trash');
+    if (error || !Array.isArray(data)) throw error;
+    setTrash(data);
+  });
+
+  const restore = (ticket: string) => run(async () => {
+    const { data, error } = await supabase.rpc('restore_expense', { p_archive_id: ticket });
+    if (error || !data) throw error;
+    setTrash(prev => prev?.filter(item => item.archive_id !== ticket) ?? null);
+    refresh();
+    toast({ title: 'Spesa ripristinata', status: 'success', duration: 2000 });
+  });
+
+  const deleteExpense = (exp: Expense) => {
+    if (!window.confirm(`Spostare nel cestino "${exp.notes || exp.category}" di €${exp.amount.toFixed(2)}? Potrai recuperarla per 30 giorni.`)) return;
+    void run(async () => {
+      const { data: ticket, error } = await supabase.rpc('trash_expense', { p_id: exp.id });
+      if (error || !ticket) throw error;
+      refresh();
+      toast({ duration: 7000, position: 'top', render: ({ onClose }) => (
+        <HStack bg="gray.800" color="white" p={4} borderRadius="xl" justify="space-between">
+          <Text>Spesa nel cestino</Text>
+          <Button size="sm" colorScheme="whiteAlpha" onClick={() => {
+            onClose();
+            void restore(ticket);
+          }}>Annulla</Button>
+        </HStack>
+      ) });
+    });
   };
 
   const handleUpdateExpense = async (updatedExpense: ExpenseEdit) => {
@@ -600,6 +679,7 @@ function TabHistory({ snapshot, loading, page, refresh }: {
       <Box bg="white" p={6} borderRadius="3xl" shadow="sm" border="1px solid" borderColor="gray.100" flex={1}>
         <Flex justify="space-between" align="center" mb={6}>
           <Heading size="md" fontWeight="bold">Timeline</Heading>
+          <Button size="sm" variant="ghost" isDisabled={busy} onClick={openTrash}>Cestino</Button>
         </Flex>
 
         {loading ? (
@@ -672,8 +752,8 @@ function TabHistory({ snapshot, loading, page, refresh }: {
                           size="xs"
                           variant="ghost"
                           colorScheme="red"
-                          isDisabled={!!exp.settlement_id}
-                          onClick={() => deleteExpense(exp.id)}
+                          isDisabled={busy || !!exp.settlement_id}
+                          onClick={() => deleteExpense(exp)}
                         />
                       </HStack>
                     </Flex>
@@ -692,6 +772,30 @@ function TabHistory({ snapshot, loading, page, refresh }: {
           <Button isDisabled={loading || (page+1)*50 >= snapshot.count} onClick={() => refresh(page+1)}>Precedenti</Button>
         </HStack>
       )}
+
+      <Modal isOpen={trash !== null} onClose={() => setTrash(null)} scrollBehavior="inside" isCentered>
+        <ModalOverlay />
+        <ModalContent mx={3} borderRadius="2xl">
+          <ModalHeader>Cestino</ModalHeader>
+          <ModalCloseButton />
+          <ModalBody pb={6}>
+            <Text fontSize="sm" color="gray.600" mb={4}>
+              Puoi recuperare le spese per 30 giorni. Torneranno nel bilancio corrente con la data originale.
+            </Text>
+            {trash?.length === 0 && <Text>Cestino vuoto.</Text>}
+            {trash?.map(item => (
+              <Box key={item.archive_id} py={3} borderTopWidth="1px">
+                <Text fontWeight="bold" overflowWrap="anywhere">{item.notes || item.category} · €{item.amount.toFixed(2)}</Text>
+                <Text fontSize="sm">{item.created_by} · {new Date(item.created_at).toLocaleDateString('it-IT', rome)}</Text>
+                <Flex mt={2} align="center" justify="space-between">
+                  <Text fontSize="xs">Eliminata il {new Date(item.archived_at).toLocaleDateString('it-IT', rome)}</Text>
+                  <Button size="sm" colorScheme="blue" isDisabled={busy} onClick={() => restore(item.archive_id)}>Ripristina</Button>
+                </Flex>
+              </Box>
+            ))}
+          </ModalBody>
+        </ModalContent>
+      </Modal>
 
       {/* Edit Modal */}
       {editingExpense && (

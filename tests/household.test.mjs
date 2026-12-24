@@ -63,4 +63,52 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
   await assert.rejects(query("select delete_settlement('"+last+"')"),/ultimo/);
   await query("select delete_settlement('"+id+"')");
   assert.equal((await page()).diff,495.5);
+  const uuid = '980b1224-90f4-4d4a-9b6f-6a93fa34b311';
+  const save = (amount=7) => query(`select save_expense('${uuid}',${amount},'Casa','Matteo','test') id`);
+  const trash = async () => (await query('select expense_trash() as list')).list;
+  const remove = async () => (await query(`select trash_expense('${uuid}') ticket`)).ticket;
+  const restore = ticket => query(`select restore_expense('${ticket}') id`);
+  const count = (await page()).count;
+  assert.equal((await save()).id,uuid);
+  assert.equal((await save()).id,uuid);
+  await assert.rejects(save(8),/diversi/);
+  assert.equal((await page()).count,count+1);
+  const original = (await page()).expenses.find(x=>x.id===uuid);
+  const ticket = await remove();
+  assert.equal((await page()).count,count);
+  assert.deepEqual((await trash()).map(x=>x.archive_id),[ticket]);
+  await assert.rejects(save(),/eliminata/);
+  await assert.rejects(remove(),/disponibile/);
+  await db.exec("set request.headers = '{}'");
+  for(const action of [trash,save,remove,()=>restore(ticket)]) await assert.rejects(action(),/autorizzato/);
+  await db.exec(`set request.headers = '{"x-device-token":"mock"}'`);
+  assert.equal((await restore(ticket)).id,uuid);
+  assert.deepEqual((await page()).expenses.find(x=>x.id===uuid),original);
+  assert.deepEqual(await trash(),[]);
+  await assert.rejects(restore(ticket),/disponibile/);
+  const second = await remove();
+  await assert.rejects(restore(ticket),/disponibile/);
+  await db.exec(`reset role; update expenses_archive set archived_at=now()-interval '31 days'
+    where id='${uuid}'; set role anon;`);
+  assert.deepEqual(await trash(),[]);
+  await assert.rejects(restore(second),/disponibile/);
+
+});
+
+test('Una bozza per persona, con ID stabile anche dopo riapertura', async () => {
+  const {newDraft, storeDraft, clearDraft, loadDraft} = await import('../src/lib/draft.ts');
+  const storage = new Map();
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:key=>storage.get(key),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)
+  }});
+  try {
+    const draft = {...newDraft(),amount:'5,50',notes:'Pane',selectedCategory:'Spesa',pending:true};
+    assert.ok(storeDraft('Matteo',draft));
+    assert.deepEqual(loadDraft('Matteo'),draft);
+    assert.equal(loadDraft('Elena').amount,'');
+    clearDraft('Matteo','altra-bozza');
+    assert.equal(loadDraft('Matteo').id,draft.id);
+    clearDraft('Matteo',draft.id);
+    assert.notEqual(loadDraft('Matteo').id,draft.id);
+  } finally { delete globalThis.localStorage; }
 });
