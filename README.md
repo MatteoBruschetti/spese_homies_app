@@ -39,3 +39,39 @@ npm run lint
 VITE_SUPABASE_URL=https://supabase.example.invalid \
   VITE_SUPABASE_ANON_KEY=placeholder npm run build
 ```
+
+## Backup mensile e aggiornamento del bilancio
+
+Il workflow «Backup mensile» parte il primo del mese alle 03:17 UTC sul ramo
+predefinito. Ogni esecuzione salva un archivio cifrato di tutto lo schema
+`public` su GitHub Actions per 90 giorni (o meno se imposto dal repository).
+Include spese, conguagli, archivi e registro dei dispositivi. Una perdita
+totale di Supabase può quindi costare fino a un mese di dati se i backup
+riescono regolarmente. Abilitare le notifiche Actions per gli errori.
+
+1. In GitHub → Settings → Secrets and variables → Actions aggiungere
+   `SUPABASE_DB_URL` (URI Postgres Supabase del **Session pooler**, porta
+   5432, con password codificata per URL e SSL richiesto) e `BACKUP_PASSWORD`
+   (password casuale lunga su una riga, salvata anche nel gestore password).
+   Nessuno dei due valori va inserito in Vite o nel repository.
+2. Dopo aver configurato i segreti, avviare «Run workflow» e verificare la copia scaricabile.
+3. La migrazione household è già applicata. Non rieseguire le migrazioni storiche.
+4. Le vecchie spese vengono collegate al primo conguaglio successivo o
+   simultaneo secondo la data attuale. Eventuali date già alterate in passato
+   richiedono un confronto con l'archivio. Le nuove spese restano aperte
+   anche se retrodatate. Per correggere una cifra saldata annullare l'ultimo
+   conguaglio o aggiungere una spesa compensativa.
+
+Per recuperare la copia scaricare ed estrarre l'artefatto da Actions e usare
+GnuPG e i client PostgreSQL 18 in una cartella privata. Usare un database
+isolato vuoto con i ruoli Supabase necessari, senza collegarsi alla produzione.
+
+```sh
+gpg --output spese.dump --decrypt spese.dump.gpg
+pg_restore --list spese.dump
+pg_restore --no-owner --exit-on-error --single-transaction --dbname="${DB_ISOLATO:?}" spese.dump
+```
+
+Controllare conteggi e totali prima di qualunque recupero. Configurazioni di
+Vercel, ruoli globali e segreti esterni non fanno parte del dump.
+Per i test locali usare `npm test` con dati simulati in PGlite.

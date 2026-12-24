@@ -1,0 +1,42 @@
+name: Backup mensile
+on:
+  schedule:
+    - cron: '17 3 1 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Esporta lo schema public e verifica la copia cifrata
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSWORD: ${{ secrets.BACKUP_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${DATABASE_URL:?Configura SUPABASE_DB_URL}"
+          : "${BACKUP_PASSWORD:?Configura BACKUP_PASSWORD}"
+          umask 077
+          cd "$RUNNER_TEMP"
+          trap 'rm -f spese.dump' EXIT
+          docker run --rm -e DATABASE_URL -e PGSSLMODE=require postgres:18-alpine \
+            sh -ec 'pg_dump -Fc --schema=public --no-owner --dbname="$DATABASE_URL"' > spese.dump
+          docker run --rm -i postgres:18-alpine pg_restore --list < spese.dump > catalogo
+          for table in expenses settlements expenses_archive settlements_archive devices; do
+            grep -q "TABLE DATA public $table " catalogo
+          done
+          printf '%s\n' "$BACKUP_PASSWORD" | gpg --batch --pinentry-mode loopback \
+            --passphrase-fd 0 --symmetric --cipher-algo AES256 -o spese.dump.gpg spese.dump
+          printf '%s\n' "$BACKUP_PASSWORD" | gpg --batch --pinentry-mode loopback \
+            --passphrase-fd 0 --decrypt spese.dump.gpg | cmp - spese.dump
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spese-${{ github.run_id }}
+          path: ${{ runner.temp }}/spese.dump.gpg
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
