@@ -1,3 +1,5 @@
+import { RentCard } from './RentCard';
+import { monthOf } from './lib/rent';
 import { freeBytes, historyCsv, spaceWarning } from './lib/history';
 import { parseToken, Person, Profile } from './lib/device';
 import { cents, parseAmount } from './lib/money';
@@ -87,6 +89,8 @@ interface HistoryPage {
 }
 
 interface Balance {
+  prepaid?: string[];
+  rentMonth?: string;
   settlements: Settlement[];
   matteo: number;
   elena: number;
@@ -118,7 +122,7 @@ function useExpenseData(tab: Tab) {
     running.current = abort;
     const timeout = window.setTimeout(() => abort.abort(), 15000);
     try {
-      const query = view === 'BALANCE' ? supabase.rpc('household_balance') :
+      const query = view === 'BALANCE' ? supabase.rpc('rent_balance') :
         supabase.rpc('household_page', { p_page: target });
       const { data, error } = await query.abortSignal(abort.signal);
       if (id !== request.current) return;
@@ -982,11 +986,12 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
                           bg="white" 
                           borderRadius="xl" 
                           shadow="sm" 
-                          cursor="pointer"
-                          _hover={{ bg: 'blue.50', transform: 'scale(1.05)' }}
+                          cursor={exp.automatic ? "default" : "pointer"}
+                          _hover={exp.automatic ? undefined : { bg: 'blue.50', transform: 'scale(1.05)' }}
                           transition="all 0.2s"
                           flexShrink={0}
                           onClick={() => {
+                            if (exp.automatic) return;
                             setEditingExpense(exp);
                             onOpen();
                           }}
@@ -997,7 +1002,7 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
                           <Text fontWeight="bold" fontSize="sm" isTruncated w="full">{exp.notes || exp.category}</Text>
                           <VStack align="start" spacing={0} w="full">
                             <Text fontSize="10px" color="gray.400" fontWeight="bold" textTransform="uppercase" whiteSpace="nowrap">
-                              {historyDate.format(expDate)} • {exp.created_by}
+                              {exp.automatic ? 'Casa · Automatico' : historyDate.format(expDate) + ' • ' + exp.created_by}
                             </Text>
                           </VStack>
                         </VStack>
@@ -1006,7 +1011,7 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
                         <Text fontWeight="bold" fontFamily="mono" color="red.500" fontSize="sm">
                           -{exp.amount.toFixed(2)}€
                         </Text>
-                        <IconButton
+                        {!exp.automatic && <IconButton
                           aria-label="Elimina"
                           icon={<span>🗑️</span>}
                           size="xs"
@@ -1014,7 +1019,7 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
                           colorScheme="red"
                           isDisabled={busy || !!exp.settlement_id}
                           onClick={() => deleteExpense(exp)}
-                        />
+                        />}
                       </HStack>
                     </Flex>
                   </React.Fragment>
@@ -1329,6 +1334,9 @@ function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
       >
         Salda Debito 🤝
       </Button>
+
+      <RentCard current={monthOf(new Date(snapshot.rentMonth))} loading={disabled}
+        prepaid={snapshot.prepaid ?? null} refresh={refresh} />
 
       {/* Popup di conferma per Saldo Debito */}
       <AlertDialog

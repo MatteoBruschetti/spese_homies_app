@@ -89,6 +89,7 @@ export function checkAccessError(error: { message: string } | null) {
 }
 
 export interface Expense {
+  automatic?: boolean;
   revision: string;
   settlement_id: string | null;
   id: string;
