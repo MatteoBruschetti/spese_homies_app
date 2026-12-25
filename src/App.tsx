@@ -940,12 +940,9 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
           {catStats.length > 0 ? catStats.map(cat => (
             <VStack as="button" type="button" key={cat.name} align="start" minW="120px" bg="gray.50" p={3}
               borderRadius="xl" aria-haspopup="dialog" onClick={() => setCategory(cat)}
-              _hover={{ bg: 'blue.50' }} _focusVisible={{ boxShadow: 'inset 0 0 0 2px #3182ce' }}>
+              _focusVisible={{ boxShadow: 'inset 0 0 0 2px #3182ce' }}>
               <Text fontSize="xs" color="gray.500" fontWeight="medium">{cat.emoji} {cat.name}</Text>
-              <Flex w="full" align="center" justify="space-between">
-                <Text fontWeight="bold" fontSize="lg">€{Math.floor(cat.monthlyAvg)}</Text>
-                <Text aria-hidden="true" color="blue.600" fontSize="xl">›</Text>
-              </Flex>
+              <Text fontWeight="bold" fontSize="lg">€{Math.floor(cat.monthlyAvg)}</Text>
             </VStack>
           )) : <Text fontSize="xs" color="gray.400">Nessuna categoria.</Text>}
         </HStack>

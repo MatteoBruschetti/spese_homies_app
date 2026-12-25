@@ -67,10 +67,6 @@ export function CategoryMonthsModal({ category, snapshot, onClose }: Props) {
             <Flex justify="center" py={8}><Spinner label="Caricamento medie" color="blue.500" /></Flex>
           ) : (
             <>
-              <Text fontSize="sm" color="gray.600" mb={3}>
-                {stats.years.some(n => n > 1) ? 'Media di ogni mese negli anni coperti dallo storico.' : 'Totali mensili del primo anno di storico.'}
-                {' '}Il mese in corso è parziale.
-              </Text>
               {amounts.map((value, i) => {
                 const peak = highlight && value === max;
                 return (
@@ -87,7 +83,6 @@ export function CategoryMonthsModal({ category, snapshot, onClose }: Props) {
                   </Flex>
                 );
               })}
-              {amounts.includes(null) && <Text mt={2} fontSize="xs" color="gray.600">— Mese non ancora coperto dallo storico</Text>}
             </>
           )}
         </ModalBody>
