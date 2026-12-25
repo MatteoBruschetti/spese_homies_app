@@ -650,8 +650,8 @@ function TabAdd({ userName, toast, onAdded }: {
       toast({ title: 'Spesa salvata! ⚡', status: 'success', duration: 2000 });
     } catch (error: any) {
       toast({
-        title: 'Salvataggio non confermato',
-        description: error?.code === 'P0001' ? error.message : 'Puoi riprovare senza duplicare la spesa.',
+        title: error?.code === 'PT429' ? 'Limite temporaneo raggiunto' : 'Salvataggio non confermato',
+        description: ['P0001', 'PT429'].includes(error?.code) ? error.message : 'Puoi riprovare senza duplicare la spesa.',
         status: 'warning',
       });
     } finally {

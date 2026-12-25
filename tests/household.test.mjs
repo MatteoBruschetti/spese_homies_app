@@ -159,6 +159,41 @@ test('Migrazioni, accesso, storico e saldo su Postgres isolato', async t => {
     assert.equal(paid.settlements[0].amount,0.51);
     assert.equal(paid.settlements[0].creditor,who);
   }
+  // La persona selezionata può differire dal titolare del dispositivo.
+  await assert.rejects(query('select * from device_activity'));
+  await db.exec('reset role');
+  const log = await db.query(`select action,device_label from device_activity
+    where record_id='${uuid}' order by event_id`);
+  assert.deepEqual(log.rows.map(row=>row.action),['insert','delete','restore','update','delete']);
+  assert.ok(log.rows.every(row=>row.device_label==='mock-mac-matteo'));
+  const actions = await db.query(`select distinct action from device_activity where record_id='${exp}'`);
+  assert.deepEqual(actions.rows.map(row=>row.action).sort(),['reopen','settle','update']);
+  assert.equal((await query(`select count(*)::int as n from device_activity
+    where entity='settlements' and record_id='${id}'`)).n,2);
+
+  await db.exec(`set request.headers='{"x-device-token":"second"}';
+    insert into devices(label,token_hash) values('second-elena',device_token_hash());
+    set role anon;`);
+  const addOne = () => query("select save_expense(gen_random_uuid(),1,'Casa','Matteo',null) id");
+  const latest = (await balanceOnly()).settlements[0].id;
+  for(let i=0;i<10;i++) {
+    await addOne();
+    const paid = await query(`select settle_household('Matteo',1,0,'${(await balanceOnly()).settlements[0].id}') id`);
+    assert.notEqual(paid.id,latest);
+  }
+  for(let i=0;i<19;i++) await addOne();
+  const thirtieth = (await addOne()).id;
+  await assert.rejects(addOne(),err=>err.code==='PT429');
+  assert.equal((await query(`select save_expense('${thirtieth}',1,'Casa','Matteo',null) id`)).id,thirtieth);
+  const lastPaid = (await balanceOnly()).settlements[0].id;
+  await assert.rejects(query(`select settle_household('Matteo',20,0,'${lastPaid}')`),err=>err.code==='PT429');
+  assert.equal((await balanceOnly()).matteo,20);
+  await db.exec(`set request.headers='{"x-device-token":"mock"}'`);
+  await addOne();
+  await db.exec(`reset role; set request.headers='{"x-device-token":"second"}';
+    update device_activity set happened_at=now()-interval '11 minutes' where device_label='second-elena';
+    set role anon;`);
+  await addOne();
 });
 
 test('Una bozza per persona, con ID stabile anche dopo riapertura', async () => {

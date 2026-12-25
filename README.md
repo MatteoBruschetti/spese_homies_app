@@ -103,3 +103,77 @@ del progetto. L’app controlla il valore all’apertura e ogni sei ore durante
 l’uso, con avvisi in tutte le schede all’80% e al 95% di 500 MB. È una stima
 della quota database del piano Free. Il disco, il traffico e le altre quote
 si consultano nella dashboard Supabase.
+
+## Telefono perso o sostituito
+
+Usa un dispositivo fidato e il progetto **Spese Homies** nella dashboard
+Supabase. Prima delle modifiche amministrative prepara una copia aggiornata
+secondo le regole del progetto. Per una copia rapida dei movimenti usa
+**Storico → Esporta tutto in CSV** da un altro dispositivo attivo.
+
+### In caso di perdita o furto
+
+1. Blocca il telefono da remoto tramite il servizio Apple o Google.
+2. In **Table Editor → public.devices** individua il telefono tramite
+   `label`. Seleziona solo quella riga, imposta `revoked_at` alla data e ora
+   correnti e salva. Conserva la riga per lo storico. Se hai copiato la stessa
+   chiave su altri dispositivi, la revoca vale per tutti quelli che la usano.
+3. Verifica che `revoked_at` contenga l'orario. Le richieste successive con
+   quella chiave saranno respinte. L'app controlla anche al ritorno in primo
+   piano e ogni 45 secondi durante l'uso online. Per proteggere bozze e file
+   già salvati sul telefono usa le funzioni di sicurezza del sistema operativo.
+4. Controlla il registro sotto indicato e lo storico. Puoi recuperare le
+   eliminazioni recenti dal cestino entro 30 giorni.
+
+### Attivare il nuovo dispositivo
+
+Se hai ancora il vecchio telefono, completa le bozze e verifica le spese prima
+del passaggio. Per una sostituzione programmata revoca la vecchia chiave
+appena verificato l'accesso sul nuovo telefono.
+
+1. In Supabase apri **SQL Editor → New query**. Scegli un'etichetta nuova e
+   univoca che finisca con `-matteo` oppure `-elena`. Sostituisci l'etichetta
+   nell'esempio e avvia la query una volta.
+
+```sql
+WITH nuovo AS MATERIALIZED (
+  SELECT replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') AS chiave
+), registrato AS (
+  INSERT INTO public.devices(label, token_hash)
+  SELECT 'telefono-2-matteo', encode(sha256(convert_to(chiave, 'UTF8')), 'hex')
+  FROM nuovo RETURNING label
+)
+SELECT label, chiave FROM registrato CROSS JOIN nuovo;
+```
+
+2. Salva subito la chiave nel gestore password. La tabella conserva solo
+   l'hash. Apri l'app sul nuovo telefono, anche dalla schermata Home se la usi,
+   incolla la chiave e premi **Attiva**. Se il telefono ha ereditato una chiave
+   ancora valida, revoca quella vecchia e riapri l'app per vedere l'attivazione.
+3. Controlla il nome predefinito e le ultime spese in **Storico**. In caso di
+   chiave smarrita o divulgata, revoca la riga e ripeti con una nuova etichetta.
+   Per una semplice perdita di connessione usa **Riprova**.
+
+## Registro delle modifiche
+
+In **SQL Editor** puoi consultare le operazioni registrate dall'attivazione
+del registro. Il dispositivo identifica la chiave usata, anche quando si cambia
+manualmente la persona che ha pagato. Le operazioni amministrative prive di
+chiave hanno dispositivo vuoto. Il registro conserva gli identificativi e
+l'azione, senza copiare chiavi, importi o note.
+
+```sql
+SELECT happened_at AT TIME ZONE 'Europe/Rome' AS ora_italiana,
+       device_label, entity, action, record_id
+FROM public.device_activity
+ORDER BY event_id DESC LIMIT 50;
+```
+
+In 10 minuti ogni dispositivo può inserire 30 nuove spese e 10 conguagli.
+Un conguaglio genera anche le righe di collegamento alle spese coinvolte.
+I ripristini e i tentativi ripetuti con lo stesso ID sono esclusi dai limiti
+di inserimento. Attendi qualche minuto prima di riprovare con la stessa bozza.
+
+Per aggiornare il database applica solo le nuove migrazioni verificate in
+`supabase/migrations/`. Evita di rieseguire gli script storici di inizializzazione
+su un database esistente.
