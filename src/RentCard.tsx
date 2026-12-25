@@ -1,26 +1,23 @@
 import React, { useState } from 'react';
-import { Box, Button, Flex, Text, Select, VStack, useToast } from '@chakra-ui/react';
+import { Button, Flex, Text, Select, VStack, useToast } from '@chakra-ui/react';
 import { checkAccessError, supabase } from './lib/supabase';
-import { firstOpen, monthOf, monthKey, monthLabel, RENT, SHARE } from './lib/rent';
+import { monthPhrase, rentStatus, monthOf, monthKey, monthLabel, RENT, SHARE } from './lib/rent';
 
 export type RentProps = {
   current: number;
+  lastSettlement?: string;
   loading: boolean;
   prepaid: string[] | null;
   refresh: () => void;
 };
 
-export function RentCard({ current, prepaid, refresh, loading }: RentProps) {
+export function RentCard({ current, prepaid, refresh, loading, lastSettlement }: RentProps) {
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [count, setCount] = useState(1);
-  const start = Math.max(firstOpen, current + 1);
-  let next = start;
-  while (prepaid?.includes(monthKey(next))) next++;
-  const future = prepaid?.filter(key => key >= monthKey(start)) ?? [];
+  const { settled, next, future, through, contiguous } = rentStatus(current, prepaid ?? [], lastSettlement);
   const last = future.at(-1);
-  const covered = current < firstOpen || prepaid?.includes(monthKey(current));
   const months = Array.from({ length: 24 }, (_, i) => next + i)
     .filter(m => !prepaid?.includes(monthKey(m)));
 
@@ -49,7 +46,6 @@ export function RentCard({ current, prepaid, refresh, loading }: RentProps) {
       <Flex justify="space-between" wrap="wrap" fontWeight="bold">
         <Text>🏠 Affitto mensile</Text><Text>{RENT} €</Text>
       </Flex>
-      <Text fontSize="sm">Casa · {SHARE} € a testa</Text>
       {loading ? <Text>Caricamento…</Text> : prepaid === null ? (
         <>
           <Text color="red.700" fontSize="sm">Anticipi non disponibili. Verifica il saldo prima di pagare.</Text>
@@ -58,16 +54,14 @@ export function RentCard({ current, prepaid, refresh, loading }: RentProps) {
       ) : (
         <>
           <Text fontSize="sm" color="blue.800">
-            {monthLabel(current)} · {current < firstOpen ? 'Già saldato' : covered
-              ? 'Quota di Elena anticipata' : 'Quota di Elena inclusa nei conteggi'}
+            {monthLabel(current)} · {settled ? 'Già saldato' : 'Da saldare'}
           </Text>
-          {current < firstOpen && <Text fontSize="sm">Elena ha anticipato fino ad agosto 2026. Le quote da settembre a dicembre sono già saldate.</Text>}
-          {future.length > 0 && <Text fontSize="sm">
-            {future.length === next - start
-              ? 'Elena ha anticipato fino a ' + monthLabel(next - 1) + ' incluso.'
+          {through !== null && <Text fontSize="sm">
+            {contiguous
+              ? 'Elena ha anticipato fino ' + monthPhrase(through) + ' incluso.'
               : 'Mesi anticipati: ' + future.map(key => monthLabel(monthOf(new Date(key)))).join(', ')}
           </Text>}
-          <Text fontSize="sm">Prossima quota da conteggiare a {monthLabel(next)}.</Text>
+          <Text fontSize="sm">Prossima quota da conteggiare {monthPhrase(next)}.</Text>
           {!editing ? (
             <Button size="sm" colorScheme="blue" onClick={() => setEditing(true)}>Gestisci anticipi</Button>
           ) : (

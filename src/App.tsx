@@ -1335,9 +1335,6 @@ function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
         Salda Debito 🤝
       </Button>
 
-      <RentCard current={monthOf(new Date(snapshot.rentMonth))} loading={disabled}
-        prepaid={snapshot.prepaid ?? null} refresh={refresh} />
-
       {/* Popup di conferma per Saldo Debito */}
       <AlertDialog
         isOpen={isSettleOpen}
@@ -1428,6 +1425,10 @@ function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
           ))}
         </VStack>
       </Box>
+
+      <RentCard current={monthOf(new Date(snapshot.rentMonth))} loading={disabled}
+        lastSettlement={recentSettlements[0]?.settled_at}
+        prepaid={snapshot.prepaid ?? null} refresh={refresh} />
     </VStack>
   );
 }

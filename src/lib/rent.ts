@@ -16,3 +16,19 @@ export const monthLabel = (m: number) =>
   new Date(monthKey(m)).toLocaleDateString('it-IT', { timeZone: 'Europe/Rome', month: 'long', year: 'numeric' });
 
 export const firstOpen = 2027 * 12;
+
+export function rentStatus(current: number, prepaid: string[], lastSettlement?: string) {
+  const settled = current < firstOpen || prepaid.includes(monthKey(current)) ||
+    (!!lastSettlement && monthOf(new Date(lastSettlement)) >= current);
+  const start = Math.max(firstOpen, current + 1);
+  let next = start;
+  while (prepaid.includes(monthKey(next))) next++;
+  const future = prepaid.filter(key => key >= monthKey(start));
+  const through = prepaid.length ? monthOf(new Date(prepaid.at(-1)!)) : null;
+  return { settled, next, future, through, contiguous: future.length === next - start };
+}
+
+export function monthPhrase(month: number) {
+  const label = monthLabel(month);
+  return (/^a/i.test(label) ? 'ad ' : 'a ') + label;
+}

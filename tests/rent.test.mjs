@@ -50,3 +50,20 @@ test('Affitto in Casa, pagamenti anticipati, saldo e annullamento', async t => {
   await assert.rejects(one('rent_balance()'),/autorizzato/);
   await assert.rejects(db.exec("insert into rent_advances(month_start) values('2027-03-01')"));
 });
+
+import { firstOpen, monthKey, monthPhrase, rentStatus } from '../src/lib/rent.ts';
+
+test('Il riquadro segue le quote anticipate e i conguagli in ora italiana', () => {
+  const paid = Array.from({length: 8}, (_, i) => monthKey(firstOpen + i));
+  for (const month of [firstOpen - 1, firstOpen, firstOpen + 7]) {
+    const status = rentStatus(month, paid);
+    assert.ok(status.settled);
+    assert.equal(monthPhrase(status.through), 'ad agosto 2027');
+    assert.equal(monthPhrase(status.next), 'a settembre 2027');
+  }
+  const september = firstOpen + 8;
+  assert.equal(rentStatus(september, paid).settled, false);
+  assert.equal(rentStatus(september, paid, '2027-08-31T21:59Z').settled, false);
+  assert.equal(rentStatus(september, paid, '2027-08-31T22:00Z').settled, true);
+  assert.equal(rentStatus(september, []).through, null);
+});
