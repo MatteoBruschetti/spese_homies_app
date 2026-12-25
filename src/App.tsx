@@ -1,3 +1,4 @@
+import { CategoryMonthsModal } from './CategoryMonthsModal';
 import { RentCard } from './RentCard';
 import { monthOf } from './lib/rent';
 import { freeBytes, historyCsv, spaceWarning } from './lib/history';
@@ -807,6 +808,7 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
   refresh: (page?: number) => void,
 }) {
   const { expenses } = snapshot;
+  const [category, setCategory] = useState<{ name: string; emoji: string } | null>(null);
   const { isOpen, onOpen, onClose } = useDisclosure();
   const [conflict, setConflict] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
@@ -936,13 +938,20 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
         <Text fontSize="xs" fontWeight="bold" color="gray.400" textTransform="uppercase" mb={3} mt={6}>Media mensile per categoria</Text>
         <HStack overflowX="auto" pb={2} spacing={4}>
           {catStats.length > 0 ? catStats.map(cat => (
-            <VStack key={cat.name} align="start" minW="120px" bg="gray.50" p={3} borderRadius="xl">
+            <VStack as="button" type="button" key={cat.name} align="start" minW="120px" bg="gray.50" p={3}
+              borderRadius="xl" aria-haspopup="dialog" onClick={() => setCategory(cat)}
+              _hover={{ bg: 'blue.50' }} _focusVisible={{ boxShadow: 'inset 0 0 0 2px #3182ce' }}>
               <Text fontSize="xs" color="gray.500" fontWeight="medium">{cat.emoji} {cat.name}</Text>
-              <Text fontWeight="bold" fontSize="lg">€{Math.floor(cat.monthlyAvg)}</Text>
+              <Flex w="full" align="center" justify="space-between">
+                <Text fontWeight="bold" fontSize="lg">€{Math.floor(cat.monthlyAvg)}</Text>
+                <Text aria-hidden="true" color="blue.600" fontSize="xl">›</Text>
+              </Flex>
             </VStack>
           )) : <Text fontSize="xs" color="gray.400">Nessuna categoria.</Text>}
         </HStack>
       </Box>
+
+      <CategoryMonthsModal category={category} snapshot={snapshot} onClose={() => setCategory(null)} />
 
       {/* Timeline Section */}
       <Box bg="white" p={6} borderRadius="3xl" shadow="sm" border="1px solid" borderColor="gray.100" flex={1}>
