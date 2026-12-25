@@ -42,8 +42,8 @@ export function RentCard({ current, prepaid, refresh, loading, lastSettlement }:
   }
 
   return (
-    <VStack align="stretch" bg="blue.50" p={4} spacing={2} borderRadius="2xl">
-      <Flex justify="space-between" wrap="wrap" fontWeight="bold">
+    <VStack align="stretch" bg="white" p={8} spacing={3} borderRadius="3xl" shadow="sm" border="1px solid" borderColor="gray.100">
+      <Flex justify="space-between" wrap="wrap" gap={2} fontSize="lg" fontWeight="bold" mb={1}>
         <Text>🏠 Affitto mensile</Text><Text>{RENT} €</Text>
       </Flex>
       {loading ? <Text>Caricamento…</Text> : prepaid === null ? (

@@ -459,8 +459,13 @@ function HouseholdApp({ person, temporary, offline }: {
               <TabHistory snapshot={data.snapshot} loading={data.loading}
                 page={data.page} refresh={data.refresh} />
             ) : (
-              <TabBalance userName={userName} toast={toast} snapshot={data.balance}
-                disabled={data.failed || data.loading} refresh={data.refresh} />
+              <VStack spacing={6} align="stretch">
+                <TabBalance userName={userName} toast={toast} snapshot={data.balance}
+                  disabled={data.failed || data.loading} refresh={data.refresh} />
+                <RentCard current={monthOf(new Date(data.balance.rentMonth))} loading={data.failed || data.loading}
+                  lastSettlement={data.balance.settlements[0]?.settled_at}
+                  prepaid={data.balance.prepaid ?? null} refresh={data.refresh} />
+              </VStack>
             )}
           </Box>
           <Box as="footer" mt={6}>
@@ -1425,10 +1430,6 @@ function TabBalance({ userName, toast, snapshot, disabled, refresh }: {
           ))}
         </VStack>
       </Box>
-
-      <RentCard current={monthOf(new Date(snapshot.rentMonth))} loading={disabled}
-        lastSettlement={recentSettlements[0]?.settled_at}
-        prepaid={snapshot.prepaid ?? null} refresh={refresh} />
     </VStack>
   );
 }
