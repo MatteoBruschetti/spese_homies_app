@@ -436,7 +436,6 @@ function HouseholdApp({ person, temporary, offline }: {
             </VStack>
           </Flex>
 
-          <DatabaseStatus showDetails={activeTab === 'HISTORY'} />
           {/* Main Content */}
           <Box key={userName} minH="60vh">
             {temporary && <Text mb={3}>Memoria locale non disponibile. L’attivazione vale per questa sessione.</Text>}
@@ -459,6 +458,10 @@ function HouseholdApp({ person, temporary, offline }: {
               <TabBalance userName={userName} toast={toast} snapshot={data.balance}
                 disabled={data.failed || data.loading} refresh={data.refresh} />
             )}
+          </Box>
+          <Box as="footer" mt={6}>
+            <DatabaseStatus showDetails={activeTab === 'HISTORY'} />
+            {activeTab === 'HISTORY' && <ExportHistory />}
           </Box>
         </Container>
 
@@ -930,7 +933,6 @@ const TabHistory = React.memo(function TabHistory({ snapshot, loading, page, ref
             </VStack>
           )) : <Text fontSize="xs" color="gray.400">Nessuna categoria.</Text>}
         </HStack>
-        <ExportHistory />
       </Box>
 
       {/* Timeline Section */}
